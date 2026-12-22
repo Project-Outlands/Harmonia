@@ -1,6 +1,7 @@
 package top.outlands.harmonia.openal;
 
 import org.lwjgl.openal.AL;
+import org.lwjgl.openal.AL10;
 import org.lwjgl.openal.ALC10;
 import org.lwjgl.system.MemoryUtil;
 import top.outlands.harmonia.api.AudioException;
@@ -60,6 +61,27 @@ public final class OpenALContext implements BackendContext {
     @Override
     public boolean isCurrent() {
         return !closed && ALC10.alcGetCurrentContext() == pointer;
+    }
+
+    @Override
+    public void setListenerPosition(float x, float y, float z) {
+        requireCurrent();
+        AL10.alListener3f(AL10.AL_POSITION, x, y, z);
+        OpenALErrorChecker.checkAl("alListener3f(AL_POSITION)");
+    }
+
+    @Override
+    public void setListenerOrientation(float x, float y, float z, float upX, float upY, float upZ) {
+        requireCurrent();
+        AL10.alListenerfv(AL10.AL_ORIENTATION, new float[] {x, y, z, upX, upY, upZ});
+        OpenALErrorChecker.checkAl("alListenerfv(AL_ORIENTATION)");
+    }
+
+    @Override
+    public void setListenerVelocity(float x, float y, float z) {
+        requireCurrent();
+        AL10.alListener3f(AL10.AL_VELOCITY, x, y, z);
+        OpenALErrorChecker.checkAl("alListener3f(AL_VELOCITY)");
     }
 
     void requireCurrent() {

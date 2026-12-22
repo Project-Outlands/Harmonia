@@ -24,6 +24,10 @@ public sealed interface AudioCommand permits
         AudioCommand.SeekCommand,
         AudioCommand.FeedRawAudioDataCommand,
         AudioCommand.FinishRawInputCommand,
+        AudioCommand.SetMasterVolumeCommand,
+        AudioCommand.SetListenerPositionCommand,
+        AudioCommand.SetListenerOrientationCommand,
+        AudioCommand.SetListenerVelocityCommand,
         AudioCommand.UpdateCommand,
         AudioCommand.ReloadCommand,
         AudioCommand.SuspendCommand,
@@ -74,6 +78,18 @@ public sealed interface AudioCommand permits
     }
 
     record FinishRawInputCommand(PlaybackHandle handle) implements AudioCommand {
+    }
+
+    record SetMasterVolumeCommand(float volume) implements AudioCommand {
+    }
+
+    record SetListenerPositionCommand(float x, float y, float z) implements AudioCommand {
+    }
+
+    record SetListenerOrientationCommand(float x, float y, float z, float upX, float upY, float upZ) implements AudioCommand {
+    }
+
+    record SetListenerVelocityCommand(float x, float y, float z) implements AudioCommand {
     }
 
     record UpdateCommand(long gameTimeNanos) implements AudioCommand {

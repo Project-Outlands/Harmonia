@@ -135,6 +135,21 @@ public final class DummyAudioBackend implements AudioBackend {
         }
 
         @Override
+        public void setListenerPosition(float x, float y, float z) {
+            operations.add("listenerPosition:" + x + ":" + y + ":" + z);
+        }
+
+        @Override
+        public void setListenerOrientation(float x, float y, float z, float upX, float upY, float upZ) {
+            operations.add("listenerOrientation:" + x + ":" + y + ":" + z);
+        }
+
+        @Override
+        public void setListenerVelocity(float x, float y, float z) {
+            operations.add("listenerVelocity:" + x + ":" + y + ":" + z);
+        }
+
+        @Override
         public void close() {
             closed = true;
             operations.add("closeContext:" + generation.value());

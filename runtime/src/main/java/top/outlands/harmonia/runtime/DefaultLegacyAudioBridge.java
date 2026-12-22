@@ -144,7 +144,7 @@ public final class DefaultLegacyAudioBridge implements LegacyAudioBridge {
     @Override
     public float getVolume(PlaybackHandle handle) {
         float volume = engine.source(handle).volume();
-        return masterVolume == 0.0F ? 0.0F : volume / masterVolume;
+        return volume;
     }
 
     @Override
@@ -195,11 +195,12 @@ public final class DefaultLegacyAudioBridge implements LegacyAudioBridge {
     @Override
     public void setMasterVolume(float volume) {
         masterVolume = Math.max(0.0F, volume);
+        engine.setMasterVolume(masterVolume);
     }
 
     @Override
     public float getMasterVolume() {
-        return masterVolume;
+        return engine.getMasterVolume();
     }
 
     @Override
@@ -207,6 +208,7 @@ public final class DefaultLegacyAudioBridge implements LegacyAudioBridge {
         listenerX = x;
         listenerY = y;
         listenerZ = z;
+        engine.setListenerPosition(x, y, z);
     }
 
     @Override
@@ -217,6 +219,7 @@ public final class DefaultLegacyAudioBridge implements LegacyAudioBridge {
         this.upX = upX;
         this.upY = upY;
         this.upZ = upZ;
+        engine.setListenerOrientation(x, y, z, upX, upY, upZ);
     }
 
     @Override
@@ -224,6 +227,7 @@ public final class DefaultLegacyAudioBridge implements LegacyAudioBridge {
         velocityX = x;
         velocityY = y;
         velocityZ = z;
+        engine.setListenerVelocity(x, y, z);
     }
 
     @Override
@@ -267,7 +271,7 @@ public final class DefaultLegacyAudioBridge implements LegacyAudioBridge {
     }
 
     private float scaledVolume(float volume) {
-        return volume * masterVolume;
+        return volume;
     }
 
     private static AttenuationModel attenuation(int model) {

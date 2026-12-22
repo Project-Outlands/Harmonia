@@ -2,8 +2,10 @@ package paulscode.sound;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import top.outlands.harmonia.api.AudioEngineState;
 import top.outlands.harmonia.api.audio.AudioPosition;
 import top.outlands.harmonia.runtime.DefaultLegacyAudioBridge;
+import top.outlands.harmonia.legacy.LegacyBridges;
 import top.outlands.harmonia.testkit.AudioTestFixtures;
 import top.outlands.harmonia.testkit.DummyAudioBackend;
 
@@ -119,6 +121,80 @@ class LegacyApiCompatibilityTest {
             system.feedRawAudioData("raw", new byte[256]);
             system.flush("raw");
             assertTrue(system.playing("raw"));
+        } finally {
+            system.cleanup();
+        }
+    }
+
+    @Test
+    void noArgConstructorAutoInitializesInstalledBridge() {
+        var backend = new DummyAudioBackend();
+        var engine = AudioTestFixtures.newEngine(backend);
+        var bridge = new DefaultLegacyAudioBridge(engine);
+        LegacyBridges.install(bridge);
+        try {
+            SoundSystem system = new SoundSystem();
+            assertTrue(SoundSystem.initialized());
+            assertEquals(AudioEngineState.RUNNING, engine.state());
+            system.cleanup();
+        } finally {
+            LegacyBridges.clear();
+        }
+    }
+
+    @Test
+    void newSourceDefersPlaybackUntilPlayIsCalled() throws Exception {
+        var backend = new DummyAudioBackend();
+        var engine = AudioTestFixtures.newEngine(backend);
+        var bridge = new DefaultLegacyAudioBridge(engine);
+        var system = new SoundSystem(bridge);
+        Path wav = tempDir.resolve("delayed.wav");
+        Files.write(wav, wavBytes());
+        try {
+            system.initialize();
+            system.newSource(false, "delayed", wav.toUri().toURL(), "delayed.wav", false,
+                    0.0F, 0.0F, 0.0F, SoundSystemConfig.ATTENUATION_NONE, 0.03F);
+            Source source = system.soundLibrary.getSource("delayed");
+            assertNotNull(source);
+            assertNull(source.playbackHandle());
+            assertFalse(system.playing("delayed"));
+
+            system.setVolume("delayed", 0.3F);
+            system.setPitch("delayed", 0.8F);
+            system.play("delayed");
+            assertTrue(system.playing("delayed"));
+            assertEquals(0.3F, bridge.engineSource(source.playbackHandle()).volume(), 0.001F);
+            assertEquals(0.8F, bridge.engineSource(source.playbackHandle()).pitch(), 0.001F);
+        } finally {
+            system.cleanup();
+        }
+    }
+
+    @Test
+    void masterVolumeAndListenerReachModernEngine() throws Exception {
+        var backend = new DummyAudioBackend();
+        var engine = AudioTestFixtures.newEngine(backend);
+        var bridge = new DefaultLegacyAudioBridge(engine);
+        var system = new SoundSystem(bridge);
+        Path wav = tempDir.resolve("master.wav");
+        Files.write(wav, wavBytes());
+        try {
+            system.initialize();
+            String name = system.quickPlay(false, wav.toUri().toURL(), "master.wav", false,
+                    0.0F, 0.0F, 0.0F, SoundSystemConfig.ATTENUATION_NONE, 0.03F);
+            system.setMasterVolume(0.5F);
+            system.setListenerPosition(1.0F, 2.0F, 3.0F);
+            system.setListenerOrientation(0.0F, 0.0F, -1.0F, 0.0F, 1.0F, 0.0F);
+            system.setListenerVelocity(4.0F, 5.0F, 6.0F);
+            engine.executeOnAudioThread(() -> null);
+
+            assertEquals(0.5F, engine.getMasterVolume());
+            assertTrue(backend.operations().contains("listenerPosition:1.0:2.0:3.0"));
+            assertTrue(backend.operations().contains("listenerOrientation:0.0:0.0:-1.0"));
+            assertTrue(backend.operations().contains("listenerVelocity:4.0:5.0:6.0"));
+            assertTrue(backend.operations().stream().anyMatch(op ->
+                    op.startsWith("volume:") && op.endsWith(":0.5")
+            ));
         } finally {
             system.cleanup();
         }

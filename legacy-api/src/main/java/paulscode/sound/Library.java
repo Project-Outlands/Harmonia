@@ -17,7 +17,7 @@ public class Library {
     public Library() throws SoundSystemException {
         listener = new ListenerData();
         bufferMap = new HashMap<>();
-        sourceMap = new HashMap<>();
+        sourceMap = new SynchronizedSourceMap();
         streamingChannels = new LinkedList<>();
         normalChannels = new LinkedList<>();
     }

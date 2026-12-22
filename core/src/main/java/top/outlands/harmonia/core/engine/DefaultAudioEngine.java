@@ -57,6 +57,19 @@ public final class DefaultAudioEngine implements AudioEngine {
 
     private volatile BackendDevice device;
     private volatile BackendContext context;
+    private volatile float masterVolume = 1.0F;
+    private volatile float listenerX;
+    private volatile float listenerY;
+    private volatile float listenerZ;
+    private volatile float lookX;
+    private volatile float lookY;
+    private volatile float lookZ = -1.0F;
+    private volatile float upX;
+    private volatile float upY = 1.0F;
+    private volatile float upZ;
+    private volatile float listenerVelocityX;
+    private volatile float listenerVelocityY;
+    private volatile float listenerVelocityZ;
 
     public DefaultAudioEngine(EngineConfig config) {
         this.config = Objects.requireNonNull(config, "config");
@@ -238,6 +251,63 @@ public final class DefaultAudioEngine implements AudioEngine {
     }
 
     @Override
+    public void setMasterVolume(float volume) {
+        if (!Float.isFinite(volume) || volume < 0.0F) {
+            throw new IllegalArgumentException("Master volume must be finite and non-negative");
+        }
+        masterVolume = volume;
+        if (state.get() == AudioEngineState.RUNNING
+                || state.get() == AudioEngineState.RELOADING
+                || state.get() == AudioEngineState.SUSPENDED) {
+            submitCommand(new AudioCommand.SetMasterVolumeCommand(volume));
+        }
+    }
+
+    @Override
+    public float getMasterVolume() {
+        return masterVolume;
+    }
+
+    @Override
+    public void setListenerPosition(float x, float y, float z) {
+        listenerX = x;
+        listenerY = y;
+        listenerZ = z;
+        if (state.get() == AudioEngineState.RUNNING
+                || state.get() == AudioEngineState.RELOADING
+                || state.get() == AudioEngineState.SUSPENDED) {
+            submitCommand(new AudioCommand.SetListenerPositionCommand(x, y, z));
+        }
+    }
+
+    @Override
+    public void setListenerOrientation(float x, float y, float z, float upX, float upY, float upZ) {
+        lookX = x;
+        lookY = y;
+        lookZ = z;
+        this.upX = upX;
+        this.upY = upY;
+        this.upZ = upZ;
+        if (state.get() == AudioEngineState.RUNNING
+                || state.get() == AudioEngineState.RELOADING
+                || state.get() == AudioEngineState.SUSPENDED) {
+            submitCommand(new AudioCommand.SetListenerOrientationCommand(x, y, z, upX, upY, upZ));
+        }
+    }
+
+    @Override
+    public void setListenerVelocity(float x, float y, float z) {
+        listenerVelocityX = x;
+        listenerVelocityY = y;
+        listenerVelocityZ = z;
+        if (state.get() == AudioEngineState.RUNNING
+                || state.get() == AudioEngineState.RELOADING
+                || state.get() == AudioEngineState.SUSPENDED) {
+            submitCommand(new AudioCommand.SetListenerVelocityCommand(x, y, z));
+        }
+    }
+
+    @Override
     public <T> CompletableFuture<T> submit(AudioTask<T> task) {
         Objects.requireNonNull(task, "task");
         if (state.get() == AudioEngineState.CLOSED) {
@@ -314,6 +384,10 @@ public final class DefaultAudioEngine implements AudioEngine {
             case AudioCommand.SeekCommand seek -> handleSeek(seek);
             case AudioCommand.FeedRawAudioDataCommand feed -> handleFeedRawAudioData(feed);
             case AudioCommand.FinishRawInputCommand finish -> handleFinishRawInput(finish);
+            case AudioCommand.SetMasterVolumeCommand set -> handleSetMasterVolume(set);
+            case AudioCommand.SetListenerPositionCommand set -> handleSetListenerPosition(set);
+            case AudioCommand.SetListenerOrientationCommand set -> handleSetListenerOrientation(set);
+            case AudioCommand.SetListenerVelocityCommand set -> handleSetListenerVelocity(set);
             case AudioCommand.UpdateCommand ignored -> streamSessionManager.updateAll();
             case AudioCommand.ReloadCommand ignored -> recreateBackend();
             case AudioCommand.SuspendCommand ignored -> stopAllSources(StopReason.SUSPEND);
@@ -475,6 +549,30 @@ public final class DefaultAudioEngine implements AudioEngine {
         session.finishInput();
     }
 
+    private void handleSetMasterVolume(AudioCommand.SetMasterVolumeCommand command) {
+        for (var source : sourceRegistry.values()) {
+            var channel = source.channel();
+            if (channel != null) {
+                channel.setVolume(source.volume() * command.volume());
+            }
+        }
+    }
+
+    private void handleSetListenerPosition(AudioCommand.SetListenerPositionCommand command) {
+        requireContext().setListenerPosition(command.x(), command.y(), command.z());
+    }
+
+    private void handleSetListenerOrientation(AudioCommand.SetListenerOrientationCommand command) {
+        requireContext().setListenerOrientation(
+                command.x(), command.y(), command.z(),
+                command.upX(), command.upY(), command.upZ()
+        );
+    }
+
+    private void handleSetListenerVelocity(AudioCommand.SetListenerVelocityCommand command) {
+        requireContext().setListenerVelocity(command.x(), command.y(), command.z());
+    }
+
     private void handleStreamEnded(PlaybackHandle handle, StopReason reason) {
         var source = sourceRegistry.remove(handle.sourceId());
         if (source == null) {
@@ -493,7 +591,7 @@ public final class DefaultAudioEngine implements AudioEngine {
         var source = requireSource(command.handle());
         source.setVolumeInternal(command.volume());
         if (source.channel() != null) {
-            source.channel().setVolume(command.volume());
+            source.channel().setVolume(command.volume() * masterVolume);
         }
     }
 
@@ -550,6 +648,7 @@ public final class DefaultAudioEngine implements AudioEngine {
             device = config.backend().openDevice();
             context = config.backend().createContext(device, generationManager.current());
             context.makeCurrent(Thread.currentThread());
+            applyListenerToContext();
         } catch (Exception e) {
             shutdownBackend();
             throw e instanceof RuntimeException runtime ? runtime : new AudioException("Failed to initialize audio backend", e);
@@ -564,6 +663,7 @@ public final class DefaultAudioEngine implements AudioEngine {
             device = config.backend().openDevice();
             context = config.backend().createContext(device, generation);
             context.makeCurrent(Thread.currentThread());
+            applyListenerToContext();
             eventPublisher.publish(new AudioEngineEvent.ContextRecreatedEvent(generation));
         } catch (Exception e) {
             throw e instanceof RuntimeException runtime ? runtime : new AudioException("Failed to recreate audio context", e);
@@ -617,7 +717,7 @@ public final class DefaultAudioEngine implements AudioEngine {
     }
 
     private void applyChannelSettings(BackendChannel channel, ManagedAudioSource source) {
-        channel.setVolume(source.volume());
+        channel.setVolume(source.volume() * masterVolume);
         channel.setPitch(source.pitch());
         channel.setPosition(source.position());
         channel.setVelocity(source.velocity());
@@ -625,6 +725,13 @@ public final class DefaultAudioEngine implements AudioEngine {
         channel.setRolloff(source.rolloff());
         channel.setLooping(source.looping());
         channel.setRelative(false);
+    }
+
+    private void applyListenerToContext() {
+        var current = requireContext();
+        current.setListenerPosition(listenerX, listenerY, listenerZ);
+        current.setListenerOrientation(lookX, lookY, lookZ, upX, upY, upZ);
+        current.setListenerVelocity(listenerVelocityX, listenerVelocityY, listenerVelocityZ);
     }
 
     private ManagedAudioSource requireSource(PlaybackHandle handle) {

@@ -7,6 +7,7 @@ import top.outlands.harmonia.api.playback.PlaybackHandle;
 import top.outlands.harmonia.api.stream.StreamingPolicy;
 import top.outlands.harmonia.legacy.LegacyAudioBridge;
 import top.outlands.harmonia.legacy.LegacyBridgeProvider;
+import top.outlands.harmonia.legacy.LegacyBridges;
 import top.outlands.harmonia.legacy.LegacyFormats;
 import top.outlands.harmonia.legacy.LegacyPlaybackOptions;
 import top.outlands.harmonia.legacy.LegacySourceBinding;
@@ -27,12 +28,12 @@ public class SoundSystem {
 
     private static SoundSystem lastInstance;
     private static SoundSystemException lastException;
-    private LegacyAudioBridge bridge;
+    private volatile LegacyAudioBridge bridge;
     private volatile boolean compatibilityTickerRunning;
     private Thread compatibilityTicker;
 
     public SoundSystem() {
-        this(loadDefaultBridge());
+        this(loadDefaultBridge(), true);
     }
 
     public SoundSystem(Class libraryClass) throws SoundSystemException {
@@ -41,6 +42,10 @@ public class SoundSystem {
     }
 
     public SoundSystem(LegacyAudioBridge bridge) {
+        this(bridge, false);
+    }
+
+    private SoundSystem(LegacyAudioBridge bridge, boolean autoInitialize) {
         this.bridge = bridge;
         logger = SoundSystemConfig.getLogger();
         if (logger == null) {
@@ -58,6 +63,9 @@ public class SoundSystem {
         className = getClass().getName();
         lastInstance = this;
         startCompatibilityTicker();
+        if (autoInitialize) {
+            initialize();
+        }
     }
 
     protected void linkDefaultLibrariesAndCodecs() {
@@ -84,29 +92,38 @@ public class SoundSystem {
             SoundSystemConfig.addLibrary(libraryClass);
         }
         linkDefaultLibrariesAndCodecs();
-        bridge.initialize();
+        if (!bridge.isInitialized()) {
+            bridge.initialize();
+        }
     }
 
     public void initialize() {
-        try {
-            init(currentLibrary());
-        } catch (SoundSystemException e) {
-            throw new IllegalStateException(e);
+        synchronized (SoundSystemConfig.THREAD_SYNC) {
+            if (bridge != null && bridge.isInitialized()) {
+                return;
+            }
+            try {
+                init(currentLibrary());
+            } catch (SoundSystemException e) {
+                throw new IllegalStateException(e);
+            }
         }
     }
 
     public void cleanup() {
-        compatibilityTickerRunning = false;
-        if (compatibilityTicker != null) {
-            compatibilityTicker.interrupt();
+        synchronized (SoundSystemConfig.THREAD_SYNC) {
+            compatibilityTickerRunning = false;
+            if (compatibilityTicker != null) {
+                compatibilityTicker.interrupt();
+            }
+            if (bridge != null) {
+                bridge.close();
+            }
+            if (soundLibrary != null) {
+                soundLibrary.cleanup();
+            }
+            interruptCommandThread();
         }
-        if (bridge != null) {
-            bridge.close();
-        }
-        if (soundLibrary != null) {
-            soundLibrary.cleanup();
-        }
-        interruptCommandThread();
     }
 
     public void interruptCommandThread() {
@@ -173,23 +190,29 @@ public class SoundSystem {
     }
 
     public void backgroundMusic(String sourcename, String filename, boolean toLoop) {
-        newStreamingSource(false, sourcename, filename, toLoop, 0.0F, 0.0F, 0.0F,
-                SoundSystemConfig.getDefaultAttenuation(), SoundSystemConfig.getDefaultRolloff());
+        synchronized (SoundSystemConfig.THREAD_SYNC) {
+            newStreamingSource(false, sourcename, filename, toLoop, 0.0F, 0.0F, 0.0F,
+                    SoundSystemConfig.getDefaultAttenuation(), SoundSystemConfig.getDefaultRolloff());
+            play(sourcename);
+        }
     }
 
     public void backgroundMusic(String sourcename, URL url, String filename, boolean toLoop) {
-        newStreamingSource(false, sourcename, url, filename, toLoop, 0.0F, 0.0F, 0.0F,
-                SoundSystemConfig.getDefaultAttenuation(), SoundSystemConfig.getDefaultRolloff());
+        synchronized (SoundSystemConfig.THREAD_SYNC) {
+            newStreamingSource(false, sourcename, url, filename, toLoop, 0.0F, 0.0F, 0.0F,
+                    SoundSystemConfig.getDefaultAttenuation(), SoundSystemConfig.getDefaultRolloff());
+            play(sourcename);
+        }
     }
 
-    public void newSource(boolean priority, String sourcename, String filename, boolean toStream,
+    public void newSource(boolean priority, String sourcename, String filename, boolean toLoop,
                           float x, float y, float z, int attModel, float distOrRoll) {
-        newSource(priority, sourcename, new FilenameURL(filename), toStream, toStream, x, y, z, attModel, distOrRoll, false);
+        newSource(priority, sourcename, new FilenameURL(filename), false, toLoop, x, y, z, attModel, distOrRoll, false);
     }
 
-    public void newSource(boolean priority, String sourcename, URL url, String filename, boolean toStream,
+    public void newSource(boolean priority, String sourcename, URL url, String filename, boolean toLoop,
                           float x, float y, float z, int attModel, float distOrRoll) {
-        newSource(priority, sourcename, new FilenameURL(url, filename), toStream, toStream, x, y, z, attModel, distOrRoll, false);
+        newSource(priority, sourcename, new FilenameURL(url, filename), false, toLoop, x, y, z, attModel, distOrRoll, false);
     }
 
     public void newStreamingSource(boolean priority, String sourcename, String filename, boolean toLoop,
@@ -205,55 +228,70 @@ public class SoundSystem {
     private void newSource(boolean priority, String sourcename, FilenameURL filename, boolean toStream,
                            boolean toLoop, float x, float y, float z, int attModel, float distOrRoll,
                            boolean temporary) {
-        Source source = new Source(priority, toStream, toLoop, sourcename, filename, null,
-                x, y, z, attModel, distOrRoll, temporary);
-        source.soundSystem = this;
-        soundLibrary.getSources().put(sourcename, source);
-        startSource(source);
+        synchronized (SoundSystemConfig.THREAD_SYNC) {
+            Source source = new Source(priority, toStream, toLoop, sourcename, filename, null,
+                    x, y, z, attModel, distOrRoll, temporary);
+            source.soundSystem = this;
+            soundLibrary.getSources().put(sourcename, source);
+        }
     }
 
     public void rawDataStream(AudioFormat audioFormat, boolean priority, String sourcename,
                               float x, float y, float z, int attModel, float distOrRoll) {
-        Source source = new Source(audioFormat, priority, sourcename, x, y, z, attModel, distOrRoll);
-        source.soundSystem = this;
-        soundLibrary.getSources().put(sourcename, source);
-        try {
-            PlaybackHandle handle = requireBridge().openRawStream(
-                    LegacyFormats.toPcmFormat(audioFormat),
-                    options(source)
-            );
-            source.attach(handle, requireBridge().engineSource(handle));
-        } catch (Exception e) {
-            error(e);
+        synchronized (SoundSystemConfig.THREAD_SYNC) {
+            Source source = new Source(audioFormat, priority, sourcename, x, y, z, attModel, distOrRoll);
+            source.soundSystem = this;
+            soundLibrary.getSources().put(sourcename, source);
+            try {
+                PlaybackHandle handle = requireBridge().openRawStream(
+                        LegacyFormats.toPcmFormat(audioFormat),
+                        options(source)
+                );
+                source.attach(handle, requireBridge().engineSource(handle));
+            } catch (Exception e) {
+                error(e);
+            }
         }
     }
 
     public String quickPlay(boolean priority, String filename, boolean toLoop, float x, float y, float z,
                             int attModel, float distOrRoll) {
-        String sourcename = "quickplay-" + randomNumberGenerator.nextInt();
-        newSource(priority, sourcename, new FilenameURL(filename), false, toLoop, x, y, z, attModel, distOrRoll, true);
-        return sourcename;
+        synchronized (SoundSystemConfig.THREAD_SYNC) {
+            String sourcename = "quickplay-" + randomNumberGenerator.nextInt();
+            newSource(priority, sourcename, new FilenameURL(filename), false, toLoop, x, y, z, attModel, distOrRoll, true);
+            play(sourcename);
+            return sourcename;
+        }
     }
 
     public String quickPlay(boolean priority, URL url, String filename, boolean toLoop, float x, float y,
                             float z, int attModel, float distOrRoll) {
-        String sourcename = "quickplay-" + randomNumberGenerator.nextInt();
-        newSource(priority, sourcename, new FilenameURL(url, filename), false, toLoop, x, y, z, attModel, distOrRoll, true);
-        return sourcename;
+        synchronized (SoundSystemConfig.THREAD_SYNC) {
+            String sourcename = "quickplay-" + randomNumberGenerator.nextInt();
+            newSource(priority, sourcename, new FilenameURL(url, filename), false, toLoop, x, y, z, attModel, distOrRoll, true);
+            play(sourcename);
+            return sourcename;
+        }
     }
 
     public String quickStream(boolean priority, String filename, boolean toLoop, float x, float y, float z,
                               int attModel, float distOrRoll) {
-        String sourcename = "quickstream-" + randomNumberGenerator.nextInt();
-        newSource(priority, sourcename, new FilenameURL(filename), true, toLoop, x, y, z, attModel, distOrRoll, true);
-        return sourcename;
+        synchronized (SoundSystemConfig.THREAD_SYNC) {
+            String sourcename = "quickstream-" + randomNumberGenerator.nextInt();
+            newSource(priority, sourcename, new FilenameURL(filename), true, toLoop, x, y, z, attModel, distOrRoll, true);
+            play(sourcename);
+            return sourcename;
+        }
     }
 
     public String quickStream(boolean priority, URL url, String filename, boolean toLoop, float x, float y,
                               float z, int attModel, float distOrRoll) {
-        String sourcename = "quickstream-" + randomNumberGenerator.nextInt();
-        newSource(priority, sourcename, new FilenameURL(url, filename), true, toLoop, x, y, z, attModel, distOrRoll, true);
-        return sourcename;
+        synchronized (SoundSystemConfig.THREAD_SYNC) {
+            String sourcename = "quickstream-" + randomNumberGenerator.nextInt();
+            newSource(priority, sourcename, new FilenameURL(url, filename), true, toLoop, x, y, z, attModel, distOrRoll, true);
+            play(sourcename);
+            return sourcename;
+        }
     }
 
     public void setPosition(String sourcename, float x, float y, float z) {
@@ -374,29 +412,35 @@ public class SoundSystem {
     }
 
     public void play(String sourcename) {
-        Source source = soundLibrary.getSource(sourcename);
-        if (source == null) {
-            return;
-        }
-        if (source.playbackHandle() == null) {
-            startSource(source);
-        } else {
-            requireBridge().resume(source.playbackHandle());
+        synchronized (SoundSystemConfig.THREAD_SYNC) {
+            Source source = soundLibrary.getSource(sourcename);
+            if (source == null) {
+                return;
+            }
+            if (source.playbackHandle() == null) {
+                startSource(source);
+            } else {
+                requireBridge().resume(source.playbackHandle());
+            }
         }
     }
 
     public void pause(String sourcename) {
-        Source source = soundLibrary.getSource(sourcename);
-        if (source != null && source.playbackHandle() != null) {
-            requireBridge().pause(source.playbackHandle());
+        synchronized (SoundSystemConfig.THREAD_SYNC) {
+            Source source = soundLibrary.getSource(sourcename);
+            if (source != null && source.playbackHandle() != null) {
+                requireBridge().pause(source.playbackHandle());
+            }
         }
     }
 
     public void stop(String sourcename) {
-        Source source = soundLibrary.getSource(sourcename);
-        if (source != null && source.playbackHandle() != null) {
-            requireBridge().stop(source.playbackHandle());
-            source.toPlay = false;
+        synchronized (SoundSystemConfig.THREAD_SYNC) {
+            Source source = soundLibrary.getSource(sourcename);
+            if (source != null && source.playbackHandle() != null) {
+                requireBridge().stop(source.playbackHandle());
+                source.toPlay = false;
+            }
         }
     }
 
@@ -586,8 +630,10 @@ public class SoundSystem {
             while (compatibilityTickerRunning) {
                 try {
                     if (bridge != null && soundLibrary != null) {
-                        LegacySourceBinding.sync(soundLibrary.getSources(), bridge);
-                        bridge.update();
+                        synchronized (SoundSystemConfig.THREAD_SYNC) {
+                            LegacySourceBinding.sync(soundLibrary.getSources(), bridge);
+                            bridge.update();
+                        }
                     }
                     Thread.sleep(50L);
                 } catch (InterruptedException e) {
@@ -651,6 +697,10 @@ public class SoundSystem {
     }
 
     private static LegacyAudioBridge loadDefaultBridge() {
+        LegacyAudioBridge installed = LegacyBridges.getInstalled();
+        if (installed != null) {
+            return installed;
+        }
         for (LegacyBridgeProvider provider : ServiceLoader.load(LegacyBridgeProvider.class)) {
             return provider.create();
         }

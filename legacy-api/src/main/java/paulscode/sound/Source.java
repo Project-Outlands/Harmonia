@@ -9,32 +9,32 @@ import java.util.LinkedList;
 
 public class Source {
     protected Class libraryType;
-    public boolean rawDataStream;
-    public AudioFormat rawDataFormat;
-    public boolean temporary;
-    public boolean removed;
-    public boolean priority;
-    public boolean toStream;
-    public boolean toLoop;
-    public boolean toPlay;
-    public String sourcename;
-    public FilenameURL filenameURL;
-    public Vector3D position;
-    public int attModel;
-    public float distOrRoll;
-    public Vector3D velocity;
-    public float gain;
-    public float sourceVolume;
-    protected float pitch;
-    public float distanceFromListener;
-    public Channel channel;
-    public SoundBuffer soundBuffer;
+    public volatile boolean rawDataStream;
+    public volatile AudioFormat rawDataFormat;
+    public volatile boolean temporary;
+    public volatile boolean removed;
+    public volatile boolean priority;
+    public volatile boolean toStream;
+    public volatile boolean toLoop;
+    public volatile boolean toPlay;
+    public volatile String sourcename;
+    public volatile FilenameURL filenameURL;
+    public volatile Vector3D position;
+    public volatile int attModel;
+    public volatile float distOrRoll;
+    public volatile Vector3D velocity;
+    public volatile float gain;
+    public volatile float sourceVolume;
+    protected volatile float pitch;
+    public volatile float distanceFromListener;
+    public volatile Channel channel;
+    public volatile SoundBuffer soundBuffer;
     protected ICodec codec;
     protected ICodec nextCodec;
     protected LinkedList<SoundBuffer> nextBuffers;
     protected LinkedList<FilenameURL> soundSequenceQueue;
     protected final Object soundSequenceLock = new Object();
-    public boolean preLoad;
+    public volatile boolean preLoad;
     protected float fadeOutGain;
     protected float fadeInGain;
     protected long fadeOutMilis;
@@ -42,8 +42,8 @@ public class Source {
     protected long lastFadeCheck;
 
     SoundSystem soundSystem;
-    private PlaybackHandle playbackHandle;
-    private AudioSource audioSource;
+    private volatile PlaybackHandle playbackHandle;
+    private volatile AudioSource audioSource;
 
     public Source(boolean priority, boolean toStream, boolean toLoop, String sourcename,
                   FilenameURL filenameURL, SoundBuffer soundBuffer, float x, float y, float z,

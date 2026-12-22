@@ -45,6 +45,16 @@ public interface AudioEngine extends AutoCloseable {
 
     void resumeEngine();
 
+    void setMasterVolume(float volume);
+
+    float getMasterVolume();
+
+    void setListenerPosition(float x, float y, float z);
+
+    void setListenerOrientation(float x, float y, float z, float upX, float upY, float upZ);
+
+    void setListenerVelocity(float x, float y, float z);
+
     <T> CompletableFuture<T> submit(AudioTask<T> task);
 
     <T> T executeOnAudioThread(AudioTask<T> task);

@@ -1,9 +1,9 @@
 package paulscode.sound;
 
 public class Vector3D implements Cloneable {
-    public float x;
-    public float y;
-    public float z;
+    public volatile float x;
+    public volatile float y;
+    public volatile float z;
 
     public Vector3D() {
         this(0.0F, 0.0F, 0.0F);
