@@ -1,7 +1,7 @@
 package top.outlands.harmonia.testkit;
 
 import top.outlands.harmonia.api.AudioEngine;
-import top.outlands.harmonia.api.resource.AudioResourceKey;
+import top.outlands.harmonia.api.resource.AudioResourceResolver;
 import top.outlands.harmonia.core.engine.AudioEngines;
 import top.outlands.harmonia.core.engine.EngineConfig;
 import top.outlands.harmonia.spi.backend.AudioBackend;
@@ -13,12 +13,18 @@ public final class AudioTestFixtures {
     }
 
     public static AudioEngine newEngine(AudioBackend backend) {
+        return newEngine(backend, key -> new ByteArrayInputStream(new byte[0]));
+    }
+
+    public static AudioEngine newEngine(AudioBackend backend, AudioResourceResolver resolver) {
         return AudioEngines.create(new EngineConfig(
                 "harmonia-test",
                 "test",
                 backend,
-                key -> new ByteArrayInputStream(new byte[0]),
-                64
+                resolver,
+                64,
+                256,
+                64L * 1024L * 1024L
         ));
     }
 }

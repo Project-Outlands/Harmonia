@@ -9,10 +9,13 @@ import top.outlands.harmonia.api.lifecycle.*;
 import top.outlands.harmonia.api.playback.PlaybackHandle;
 import top.outlands.harmonia.api.playback.PlaybackRequest;
 import top.outlands.harmonia.api.resource.AudioResourceKey;
+import top.outlands.harmonia.codec.DecoderRegistry;
+import top.outlands.harmonia.core.buffer.BufferCache;
 import top.outlands.harmonia.core.channel.ChannelRegistry;
 import top.outlands.harmonia.core.command.AudioCommand;
 import top.outlands.harmonia.core.lifecycle.AudioEventPublisher;
 import top.outlands.harmonia.core.lifecycle.ContextGenerationManager;
+import top.outlands.harmonia.core.resource.AudioResourceRepository;
 import top.outlands.harmonia.core.scheduler.AudioThreadExecutor;
 import top.outlands.harmonia.core.source.ManagedAudioSource;
 import top.outlands.harmonia.core.source.SourceRegistry;
@@ -42,12 +45,19 @@ public final class DefaultAudioEngine implements AudioEngine {
     private final AtomicLong bufferIds = new AtomicLong();
     private final AtomicLong commandSequences = new AtomicLong();
     private final AudioThreadExecutor executor;
+    private final AudioResourceRepository resourceRepository;
+    private final BufferCache bufferCache;
 
     private volatile BackendDevice device;
     private volatile BackendContext context;
 
     public DefaultAudioEngine(EngineConfig config) {
         this.config = Objects.requireNonNull(config, "config");
+        this.resourceRepository = new AudioResourceRepository(
+                config.resourceResolver(),
+                new DecoderRegistry()
+        );
+        this.bufferCache = new BufferCache(config.maxCachedBuffers(), config.maxCachedBytes());
         this.executor = new AudioThreadExecutor(
                 config.commandQueueCapacity(),
                 this::handleCommand,
@@ -87,9 +97,6 @@ public final class DefaultAudioEngine implements AudioEngine {
     public PlaybackHandle play(PlaybackRequest request) {
         requireState(AudioEngineState.RUNNING, "play");
         Objects.requireNonNull(request, "request");
-        if (request.resourceKey() != null) {
-            throw new AudioException("Resource-backed playback is not implemented until Phase 3");
-        }
 
         var handle = new PlaybackHandle(
                 new AudioSourceId(sourceIds.incrementAndGet()),
@@ -283,8 +290,21 @@ public final class DefaultAudioEngine implements AudioEngine {
         BackendBuffer buffer = null;
         BackendChannel channel = null;
         try {
-            var audioBuffer = readAllPcm(command.request());
+            AudioBuffer audioBuffer;
+            if (command.request().resourceKey() != null) {
+                var key = command.request().resourceKey();
+                audioBuffer = bufferCache.getOrCreate(key, () -> {
+                    try {
+                        return resourceRepository.load(key);
+                    } catch (IOException e) {
+                        throw new AudioException("Failed to decode audio resource " + key, e);
+                    }
+                });
+            } else {
+                audioBuffer = readAllPcm(command.request());
+            }
             buffer = config.backend().createBuffer(requireContext(), audioBuffer);
+            source.buffer(buffer);
             channel = config.backend().createChannel(requireContext(), buffer, command.request());
             applyChannelSettings(channel, source);
             channelRegistry.register(handle.channelId(), channel);
@@ -297,6 +317,7 @@ public final class DefaultAudioEngine implements AudioEngine {
             closeQuietly(buffer);
             channelRegistry.remove(handle.channelId());
             source.channel(null);
+            source.buffer(null);
             source.state(PlaybackState.FAILED);
             eventPublisher.publish(new AudioEngineEvent.PlaybackStoppedEvent(handle, StopReason.FAILURE));
             throw e instanceof RuntimeException runtime ? runtime : new AudioException("Playback failed", e);
@@ -317,6 +338,8 @@ public final class DefaultAudioEngine implements AudioEngine {
             }
         }
         source.channel(null);
+        closeQuietly(source.buffer());
+        source.buffer(null);
         source.state(PlaybackState.STOPPED);
         channelRegistry.remove(command.handle().channelId());
         sourceRegistry.remove(command.handle().sourceId());
@@ -424,6 +447,7 @@ public final class DefaultAudioEngine implements AudioEngine {
 
     private void shutdownBackend() {
         stopAllSources(StopReason.ENGINE_CLOSED);
+        bufferCache.clear();
         var currentContext = context;
         context = null;
         if (currentContext != null) {

@@ -3,6 +3,7 @@ package top.outlands.harmonia.core.source;
 import top.outlands.harmonia.api.audio.*;
 import top.outlands.harmonia.api.playback.PlaybackHandle;
 import top.outlands.harmonia.core.command.AudioCommand;
+import top.outlands.harmonia.spi.backend.BackendBuffer;
 import top.outlands.harmonia.spi.backend.BackendChannel;
 
 import java.util.Objects;
@@ -19,6 +20,7 @@ public final class ManagedAudioSource implements AudioSource {
     private volatile RolloffModel rolloff;
     private volatile boolean looping;
     private volatile BackendChannel channel;
+    private volatile BackendBuffer buffer;
 
     public ManagedAudioSource(
             PlaybackHandle handle,
@@ -97,6 +99,14 @@ public final class ManagedAudioSource implements AudioSource {
 
     public void channel(BackendChannel channel) {
         this.channel = channel;
+    }
+
+    public BackendBuffer buffer() {
+        return buffer;
+    }
+
+    public void buffer(BackendBuffer buffer) {
+        this.buffer = buffer;
     }
 
     public void setVolumeInternal(float volume) {

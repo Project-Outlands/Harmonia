@@ -66,4 +66,22 @@ public record PlaybackRequest(
                 StreamingPolicy.DROP_OLDEST
         );
     }
+
+    public static PlaybackRequest resource(AudioResourceKey resourceKey) {
+        return new PlaybackRequest(
+                Objects.requireNonNull(resourceKey, "resourceKey"),
+                null,
+                false,
+                1.0F,
+                1.0F,
+                AudioPosition.ZERO,
+                AudioVelocity.ZERO,
+                AttenuationModel.NONE,
+                RolloffModel.DEFAULT,
+                0.0F,
+                "master",
+                false,
+                StreamingPolicy.DROP_OLDEST
+        );
+    }
 }

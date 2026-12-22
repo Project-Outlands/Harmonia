@@ -10,7 +10,9 @@ public record EngineConfig(
         String version,
         AudioBackend backend,
         AudioResourceResolver resourceResolver,
-        int commandQueueCapacity
+        int commandQueueCapacity,
+        int maxCachedBuffers,
+        long maxCachedBytes
 ) {
     public EngineConfig {
         if (name == null || name.isBlank()) {
@@ -23,6 +25,12 @@ public record EngineConfig(
         Objects.requireNonNull(resourceResolver, "resourceResolver");
         if (commandQueueCapacity <= 0) {
             throw new IllegalArgumentException("commandQueueCapacity must be positive");
+        }
+        if (maxCachedBuffers <= 0) {
+            throw new IllegalArgumentException("maxCachedBuffers must be positive");
+        }
+        if (maxCachedBytes <= 0) {
+            throw new IllegalArgumentException("maxCachedBytes must be positive");
         }
     }
 }
