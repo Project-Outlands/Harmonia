@@ -1,0 +1,200 @@
+package paulscode.sound;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import top.outlands.harmonia.api.audio.AudioPosition;
+import top.outlands.harmonia.runtime.DefaultLegacyAudioBridge;
+import top.outlands.harmonia.testkit.AudioTestFixtures;
+import top.outlands.harmonia.testkit.DummyAudioBackend;
+
+import javax.sound.sampled.AudioFormat;
+import java.net.URL;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class LegacyApiCompatibilityTest {
+    @TempDir
+    Path tempDir;
+
+    @Test
+    void preservesConfigCommandAndPublicFieldBehaviour() throws Exception {
+        SoundSystemConfig.setNumberNormalChannels(32);
+        assertEquals(32, SoundSystemConfig.getNumberNormalChannels());
+
+        CommandObject command = new CommandObject(
+                CommandObject.NEW_SOURCE,
+                true,
+                false,
+                false,
+                "source",
+                new FilenameURL("source.wav"),
+                1.0F,
+                2.0F,
+                3.0F,
+                SoundSystemConfig.ATTENUATION_ROLLOFF,
+                0.03F
+        );
+        assertEquals(CommandObject.NEW_SOURCE, command.Command);
+        assertEquals("source", command.stringArgs[0]);
+
+        var backend = new DummyAudioBackend();
+        var engine = AudioTestFixtures.newEngine(backend);
+        var bridge = new DefaultLegacyAudioBridge(engine);
+        var system = new SoundSystem(bridge);
+        Path wav = tempDir.resolve("test.wav");
+        Files.write(wav, wavBytes());
+        try {
+            system.initialize();
+            String name = system.quickPlay(
+                    false,
+                    wav.toUri().toURL(),
+                    "test.wav",
+                    false,
+                    0.0F,
+                    0.0F,
+                    0.0F,
+                    SoundSystemConfig.ATTENUATION_NONE,
+                    0.03F
+            );
+            Source source = system.soundLibrary.getSource(name);
+            assertNotNull(source);
+            assertTrue(system.playing(name));
+
+            source.sourceVolume = 0.2F;
+            source.position.x = 5.0F;
+            waitForSync();
+            assertEquals(0.2F, bridge.engineSource(source.playbackHandle()).volume(), 0.001F);
+            assertEquals(new AudioPosition(5.0F, 0.0F, 0.0F), bridge.engineSource(source.playbackHandle()).position());
+
+            assertTrue(system.CommandQueue(new CommandObject(CommandObject.SET_VOLUME, name, 0.4F)));
+            assertEquals(0.4F, source.sourceVolume);
+        } finally {
+            system.cleanup();
+        }
+    }
+
+    @Test
+    void legacyCodecRegistrationRemainsUsable() throws Exception {
+        SoundSystemConfig.setCodec("tst", SilenceCodec.class);
+        assertTrue(SoundSystemConfig.getCodec("sound.tst") instanceof SilenceCodec);
+
+        var backend = new DummyAudioBackend();
+        var engine = AudioTestFixtures.newEngine(backend);
+        var bridge = new DefaultLegacyAudioBridge(engine);
+        var system = new SoundSystem(bridge);
+        Path data = tempDir.resolve("sound.tst");
+        Files.write(data, new byte[] {1, 2, 3});
+        try {
+            system.initialize();
+            String name = system.quickPlay(
+                    false,
+                    data.toUri().toURL(),
+                    "sound.tst",
+                    false,
+                    0.0F,
+                    0.0F,
+                    0.0F,
+                    SoundSystemConfig.ATTENUATION_NONE,
+                    0.03F
+            );
+            assertTrue(system.playing(name));
+        } finally {
+            system.cleanup();
+        }
+    }
+
+    @Test
+    void rawDataStreamCompatibilityPathWorks() throws Exception {
+        var backend = new DummyAudioBackend();
+        var engine = AudioTestFixtures.newEngine(backend);
+        var bridge = new DefaultLegacyAudioBridge(engine);
+        var system = new SoundSystem(bridge);
+        try {
+            system.initialize();
+            AudioFormat format = new AudioFormat(44_100, 16, 1, true, false);
+            system.rawDataStream(format, false, "raw", 0.0F, 0.0F, 0.0F,
+                    SoundSystemConfig.ATTENUATION_NONE, 0.03F);
+            system.feedRawAudioData("raw", new byte[256]);
+            system.flush("raw");
+            assertTrue(system.playing("raw"));
+        } finally {
+            system.cleanup();
+        }
+    }
+
+    private static byte[] wavBytes() {
+        int frames = 128;
+        int dataSize = frames * 2;
+        var output = new java.io.ByteArrayOutputStream();
+        try {
+            output.write("RIFF".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            output.write(java.nio.ByteBuffer.allocate(4).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(36 + dataSize).array());
+            output.write("WAVE".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            output.write("fmt ".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            output.write(java.nio.ByteBuffer.allocate(4).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(16).array());
+            output.write(java.nio.ByteBuffer.allocate(2).order(java.nio.ByteOrder.LITTLE_ENDIAN).putShort((short) 1).array());
+            output.write(java.nio.ByteBuffer.allocate(2).order(java.nio.ByteOrder.LITTLE_ENDIAN).putShort((short) 1).array());
+            output.write(java.nio.ByteBuffer.allocate(4).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(22_050).array());
+            output.write(java.nio.ByteBuffer.allocate(4).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(22_050 * 2).array());
+            output.write(java.nio.ByteBuffer.allocate(2).order(java.nio.ByteOrder.LITTLE_ENDIAN).putShort((short) 2).array());
+            output.write(java.nio.ByteBuffer.allocate(2).order(java.nio.ByteOrder.LITTLE_ENDIAN).putShort((short) 16).array());
+            output.write("data".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            output.write(java.nio.ByteBuffer.allocate(4).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(dataSize).array());
+            output.write(new byte[dataSize]);
+            return output.toByteArray();
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static void waitForSync() throws InterruptedException {
+        Thread.sleep(150L);
+    }
+
+    public static class SilenceCodec implements ICodec {
+        private boolean initialized;
+        private AudioFormat format = new AudioFormat(44_100, 16, 1, true, false);
+
+        @Override
+        public void reverseByteOrder(boolean reverse) {
+        }
+
+        @Override
+        public boolean initialize(URL url) {
+            initialized = true;
+            return true;
+        }
+
+        @Override
+        public boolean initialized() {
+            return initialized;
+        }
+
+        @Override
+        public SoundBuffer read() {
+            return new SoundBuffer(new byte[256], format);
+        }
+
+        @Override
+        public SoundBuffer readAll() {
+            return new SoundBuffer(new byte[256], format);
+        }
+
+        @Override
+        public boolean endOfStream() {
+            return true;
+        }
+
+        @Override
+        public void cleanup() {
+            initialized = false;
+        }
+
+        @Override
+        public AudioFormat getAudioFormat() {
+            return format;
+        }
+    }
+}

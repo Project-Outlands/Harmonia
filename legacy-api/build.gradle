@@ -7,7 +7,8 @@ plugins {
 }
 
 dependencies {
-    implementation project(':api')
+    api project(':api')
+    implementation project(':codec-api')
 }
 
 def paulscodeBaselineDir = rootProject.file(
@@ -135,6 +136,8 @@ tasks.register('legacyJapicmp', JapicmpTask) {
     newClasspath.from(tasks.named('jar'))
 
     packageIncludes = ['paulscode.sound.*']
+    packageExcludes = ['paulscode.sound.libraries.*']
+    classExcludes = ['paulscode.sound.libraries.*']
     accessModifier = 'protected'
     onlyModified = true
     ignoreMissingClasses = true
@@ -154,6 +157,8 @@ tasks.register('checkLegacyAbi', JapicmpTask) {
     newClasspath.from(tasks.named('jar'))
 
     packageIncludes = ['paulscode.sound.*']
+    packageExcludes = ['paulscode.sound.libraries.*']
+    classExcludes = ['paulscode.sound.libraries.*']
     accessModifier = 'protected'
     onlyBinaryIncompatibleModified = true
     ignoreMissingClasses = true

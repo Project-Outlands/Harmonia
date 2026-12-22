@@ -8,6 +8,37 @@ dependencies {
     implementation project(':minecraft-1.12.2')
 }
 
+sourceSets {
+    legacyBinaryCompat {
+        java {
+            srcDir 'src/legacyBinaryCompat/java'
+        }
+    }
+}
+
+def legacyBaselineJars = fileTree(rootProject.file('gradle/baseline/lib')) {
+    include '*.jar'
+}
+
+tasks.register('compileLegacyBinaryCompat', JavaCompile) {
+    group = 'verification'
+    description = 'Compiles the binary compatibility smoke test against the original Paulscode jars.'
+    source = sourceSets.legacyBinaryCompat.java
+    classpath = legacyBaselineJars
+    destinationDirectory = layout.buildDirectory.dir('legacyBinaryCompat/classes')
+    options.encoding = 'UTF-8'
+    options.release = 8
+}
+
+tasks.register('runLegacyBinaryCompatSmoke', JavaExec) {
+    group = 'verification'
+    description = 'Runs a class compiled against Paulscode on the Harmonia compatibility runtime.'
+    dependsOn tasks.named('compileLegacyBinaryCompat')
+    mainClass = 'paulscode.sound.LegacyBinaryCompatSmoke'
+    classpath = files(layout.buildDirectory.dir('legacyBinaryCompat/classes')) + sourceSets.main.runtimeClasspath
+    environment 'ALSOFT_DRIVERS', 'null'
+}
+
 tasks.withType(Test).configureEach {
     environment 'ALSOFT_DRIVERS', 'null'
 }
