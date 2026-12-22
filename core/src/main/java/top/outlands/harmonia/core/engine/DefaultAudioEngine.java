@@ -5,10 +5,12 @@ import top.outlands.harmonia.api.AudioEngineInfo;
 import top.outlands.harmonia.api.AudioEngineState;
 import top.outlands.harmonia.api.AudioException;
 import top.outlands.harmonia.api.audio.*;
+import top.outlands.harmonia.api.format.PcmFormat;
 import top.outlands.harmonia.api.lifecycle.*;
 import top.outlands.harmonia.api.playback.PlaybackHandle;
 import top.outlands.harmonia.api.playback.PlaybackRequest;
 import top.outlands.harmonia.api.resource.AudioResourceKey;
+import top.outlands.harmonia.api.stream.StreamingPolicy;
 import top.outlands.harmonia.codec.DecoderRegistry;
 import top.outlands.harmonia.core.buffer.BufferCache;
 import top.outlands.harmonia.core.channel.ChannelRegistry;
@@ -20,6 +22,10 @@ import top.outlands.harmonia.core.scheduler.AudioThreadExecutor;
 import top.outlands.harmonia.core.source.ManagedAudioSource;
 import top.outlands.harmonia.core.source.SourceRegistry;
 import top.outlands.harmonia.core.stats.EngineStatistics;
+import top.outlands.harmonia.core.stream.PcmRingBuffer;
+import top.outlands.harmonia.core.stream.RawPcmStream;
+import top.outlands.harmonia.core.stream.StreamSession;
+import top.outlands.harmonia.core.stream.StreamSessionManager;
 import top.outlands.harmonia.spi.backend.*;
 
 import java.io.ByteArrayOutputStream;
@@ -47,6 +53,7 @@ public final class DefaultAudioEngine implements AudioEngine {
     private final AudioThreadExecutor executor;
     private final AudioResourceRepository resourceRepository;
     private final BufferCache bufferCache;
+    private final StreamSessionManager streamSessionManager;
 
     private volatile BackendDevice device;
     private volatile BackendContext context;
@@ -58,6 +65,10 @@ public final class DefaultAudioEngine implements AudioEngine {
                 new DecoderRegistry()
         );
         this.bufferCache = new BufferCache(config.maxCachedBuffers(), config.maxCachedBytes());
+        this.streamSessionManager = new StreamSessionManager(
+                eventPublisher::publish,
+                this::handleStreamEnded
+        );
         this.executor = new AudioThreadExecutor(
                 config.commandQueueCapacity(),
                 this::handleCommand,
@@ -147,6 +158,38 @@ public final class DefaultAudioEngine implements AudioEngine {
     public void resume(PlaybackHandle handle) {
         requireSource(handle);
         await(submitCommand(new AudioCommand.ResumeCommand(handle)));
+    }
+
+    @Override
+    public PlaybackHandle openRawStream(PcmFormat format, StreamingPolicy streamingPolicy) {
+        requireState(AudioEngineState.RUNNING, "openRawStream");
+        Objects.requireNonNull(format, "format");
+        Objects.requireNonNull(streamingPolicy, "streamingPolicy");
+        int frameSize = format.bytesPerFrame();
+        int capacity = config.streamBufferSize() * config.streamBufferCount() * 4;
+        capacity -= capacity % frameSize;
+        var stream = new RawPcmStream(format, capacity, streamingPolicy);
+        return play(PlaybackRequest.stream(stream, streamingPolicy));
+    }
+
+    @Override
+    public void feedRawAudioData(PlaybackHandle handle, byte[] pcmData) {
+        var session = streamSessionManager.get(handle);
+        if (session == null) {
+            throw new AudioException("Raw stream is not active: " + handle);
+        }
+        Objects.requireNonNull(pcmData, "pcmData");
+        session.feed(pcmData, 0, pcmData.length);
+    }
+
+    @Override
+    public void finishRawInput(PlaybackHandle handle) {
+        requireSource(handle);
+        var session = streamSessionManager.get(handle);
+        if (session == null) {
+            throw new AudioException("Raw stream is not active: " + handle);
+        }
+        session.finishInput();
     }
 
     @Override
@@ -268,9 +311,10 @@ public final class DefaultAudioEngine implements AudioEngine {
             case AudioCommand.SetAttenuationCommand set -> handleSetAttenuation(set);
             case AudioCommand.SetRolloffCommand set -> handleSetRolloff(set);
             case AudioCommand.SetLoopingCommand set -> handleSetLooping(set);
-            case AudioCommand.UpdateCommand ignored -> {
-                // Phase 1 has no per-tick backend work.
-            }
+            case AudioCommand.SeekCommand seek -> handleSeek(seek);
+            case AudioCommand.FeedRawAudioDataCommand feed -> handleFeedRawAudioData(feed);
+            case AudioCommand.FinishRawInputCommand finish -> handleFinishRawInput(finish);
+            case AudioCommand.UpdateCommand ignored -> streamSessionManager.updateAll();
             case AudioCommand.ReloadCommand ignored -> recreateBackend();
             case AudioCommand.SuspendCommand ignored -> stopAllSources(StopReason.SUSPEND);
             case AudioCommand.ResumeEngineCommand ignored -> {
@@ -289,10 +333,49 @@ public final class DefaultAudioEngine implements AudioEngine {
         var source = requireSource(handle);
         BackendBuffer buffer = null;
         BackendChannel channel = null;
+        StreamSession session = null;
         try {
+            PlaybackRequest request = command.request();
+            if (request.streaming()) {
+                if (request.resourceKey() != null) {
+                    try {
+                        request = request.withStream(resourceRepository.openStream(request.resourceKey()));
+                    } catch (IOException e) {
+                        throw new AudioException("Failed to open streaming resource " + request.resourceKey(), e);
+                    }
+                }
+                var format = request.stream().format();
+                channel = config.backend().createStreamingChannel(requireContext(), format, request);
+                applyChannelSettings(channel, source);
+                channelRegistry.register(handle.channelId(), channel);
+                source.channel(channel);
+
+                PcmRingBuffer ringBuffer;
+                if (request.stream() instanceof RawPcmStream raw) {
+                    ringBuffer = raw.ringBuffer();
+                } else {
+                    int frameSize = format.bytesPerFrame();
+                    int capacity = config.streamBufferSize() * config.streamBufferCount() * 4;
+                    capacity -= capacity % frameSize;
+                    ringBuffer = new PcmRingBuffer(format, capacity);
+                }
+                session = new StreamSession(
+                        handle,
+                        request,
+                        ringBuffer,
+                        (BackendStreamingChannel) channel,
+                        eventPublisher::publish
+                );
+                streamSessionManager.register(session);
+                session.start();
+                source.state(PlaybackState.PLAYING);
+                eventPublisher.publish(new AudioEngineEvent.PlaybackStartedEvent(handle));
+                return;
+            }
+
             AudioBuffer audioBuffer;
-            if (command.request().resourceKey() != null) {
-                var key = command.request().resourceKey();
+            if (request.resourceKey() != null) {
+                var key = request.resourceKey();
                 audioBuffer = bufferCache.getOrCreate(key, () -> {
                     try {
                         return resourceRepository.load(key);
@@ -301,11 +384,11 @@ public final class DefaultAudioEngine implements AudioEngine {
                     }
                 });
             } else {
-                audioBuffer = readAllPcm(command.request());
+                audioBuffer = readAllPcm(request);
             }
             buffer = config.backend().createBuffer(requireContext(), audioBuffer);
             source.buffer(buffer);
-            channel = config.backend().createChannel(requireContext(), buffer, command.request());
+            channel = config.backend().createChannel(requireContext(), buffer, request);
             applyChannelSettings(channel, source);
             channelRegistry.register(handle.channelId(), channel);
             source.channel(channel);
@@ -313,6 +396,9 @@ public final class DefaultAudioEngine implements AudioEngine {
             source.state(PlaybackState.PLAYING);
             eventPublisher.publish(new AudioEngineEvent.PlaybackStartedEvent(handle));
         } catch (Exception e) {
+            if (session != null) {
+                streamSessionManager.remove(handle);
+            }
             closeQuietly(channel);
             closeQuietly(buffer);
             channelRegistry.remove(handle.channelId());
@@ -329,8 +415,9 @@ public final class DefaultAudioEngine implements AudioEngine {
         if (source == null) {
             return;
         }
+        var session = streamSessionManager.remove(command.handle());
         var channel = source.channel();
-        if (channel != null) {
+        if (channel != null && session == null) {
             try {
                 channel.stop();
             } finally {
@@ -362,6 +449,44 @@ public final class DefaultAudioEngine implements AudioEngine {
             channel.play();
             source.state(PlaybackState.PLAYING);
         }
+    }
+
+    private void handleSeek(AudioCommand.SeekCommand command) {
+        var session = streamSessionManager.get(command.handle());
+        if (session == null) {
+            throw new AudioException("Stream is not active: " + command.handle());
+        }
+        session.seek(command.frameIndex());
+    }
+
+    private void handleFeedRawAudioData(AudioCommand.FeedRawAudioDataCommand command) {
+        var session = streamSessionManager.get(command.handle());
+        if (session == null) {
+            throw new AudioException("Raw stream is not active: " + command.handle());
+        }
+        session.feed(command.pcmData(), 0, command.pcmData().length);
+    }
+
+    private void handleFinishRawInput(AudioCommand.FinishRawInputCommand command) {
+        var session = streamSessionManager.get(command.handle());
+        if (session == null) {
+            throw new AudioException("Raw stream is not active: " + command.handle());
+        }
+        session.finishInput();
+    }
+
+    private void handleStreamEnded(PlaybackHandle handle, StopReason reason) {
+        var source = sourceRegistry.remove(handle.sourceId());
+        if (source == null) {
+            return;
+        }
+        closeQuietly(source.channel());
+        source.channel(null);
+        closeQuietly(source.buffer());
+        source.buffer(null);
+        source.state(PlaybackState.STOPPED);
+        channelRegistry.remove(handle.channelId());
+        eventPublisher.publish(new AudioEngineEvent.PlaybackStoppedEvent(handle, reason));
     }
 
     private void handleSetVolume(AudioCommand.SetVolumeCommand command) {
@@ -447,6 +572,7 @@ public final class DefaultAudioEngine implements AudioEngine {
 
     private void shutdownBackend() {
         stopAllSources(StopReason.ENGINE_CLOSED);
+        streamSessionManager.closeAll();
         bufferCache.clear();
         var currentContext = context;
         context = null;

@@ -24,27 +24,34 @@ public final class AudioResourceRepository {
     }
 
     public AudioBuffer load(AudioResourceKey key) throws IOException {
-        try (InputStream input = resolver.resolve(key)) {
-            DecodedStream stream = decoderRegistry.find(key).decode(input);
-            try (stream) {
-                var output = new ByteArrayOutputStream();
-                byte[] chunk = new byte[8192];
-                int read;
-                while ((read = stream.read(chunk, 0, chunk.length)) != -1) {
-                    if (read > 0) {
-                        output.write(chunk, 0, read);
-                    }
+        try (DecodedStream stream = openStream(key)) {
+            var output = new ByteArrayOutputStream();
+            byte[] chunk = new byte[8192];
+            int read;
+            while ((read = stream.read(chunk, 0, chunk.length)) != -1) {
+                if (read > 0) {
+                    output.write(chunk, 0, read);
                 }
-                return new AudioBuffer(
-                        new AudioBufferId(bufferIds.incrementAndGet()),
-                        stream.format(),
-                        output.toByteArray()
-                );
             }
+            return new AudioBuffer(
+                    new AudioBufferId(bufferIds.incrementAndGet()),
+                    stream.format(),
+                    output.toByteArray()
+            );
         } catch (AudioException e) {
             throw e;
         } catch (IOException e) {
             throw new AudioException("Failed to load audio resource " + key, e);
+        }
+    }
+
+    public DecodedStream openStream(AudioResourceKey key) throws IOException {
+        try (InputStream input = resolver.resolve(key)) {
+            return decoderRegistry.find(key).decode(input);
+        } catch (AudioException e) {
+            throw e;
+        } catch (IOException e) {
+            throw new AudioException("Failed to open audio resource " + key, e);
         }
     }
 }

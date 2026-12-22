@@ -1,6 +1,7 @@
 package top.outlands.harmonia.testkit;
 
 import top.outlands.harmonia.api.audio.*;
+import top.outlands.harmonia.api.format.PcmFormat;
 import top.outlands.harmonia.api.lifecycle.ContextGeneration;
 import top.outlands.harmonia.api.playback.PlaybackRequest;
 import top.outlands.harmonia.spi.backend.*;
@@ -75,6 +76,23 @@ public final class DummyAudioBackend implements AudioBackend {
         operations.add("createChannel");
         channelsCreated.incrementAndGet();
         return new DummyChannel(new AudioChannelId(channelsCreated.get()), request, operations);
+    }
+
+    @Override
+    public BackendStreamingChannel createStreamingChannel(
+            BackendContext context,
+            PcmFormat format,
+            PlaybackRequest request
+    ) {
+        operations.add("createStreamingChannel");
+        channelsCreated.incrementAndGet();
+        return new DummyStreamingChannel(
+                new AudioChannelId(channelsCreated.get()),
+                format,
+                65_536,
+                4,
+                operations
+        );
     }
 
     private record DummyDevice(List<String> operations) implements BackendDevice {

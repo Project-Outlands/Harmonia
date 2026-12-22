@@ -24,7 +24,9 @@ public final class AudioTestFixtures {
                 resolver,
                 64,
                 256,
-                64L * 1024L * 1024L
+                64L * 1024L * 1024L,
+                65_536,
+                4
         ));
     }
 }

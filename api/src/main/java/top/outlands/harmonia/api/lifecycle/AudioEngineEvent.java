@@ -7,7 +7,8 @@ public sealed interface AudioEngineEvent permits
         AudioEngineEvent.ContextRecreatedEvent,
         AudioEngineEvent.EngineStateChangedEvent,
         AudioEngineEvent.PlaybackStartedEvent,
-        AudioEngineEvent.PlaybackStoppedEvent {
+        AudioEngineEvent.PlaybackStoppedEvent,
+        AudioEngineEvent.StreamUnderrunEvent {
 
     record ContextRecreatedEvent(ContextGeneration generation) implements AudioEngineEvent {
     }
@@ -19,5 +20,8 @@ public sealed interface AudioEngineEvent permits
     }
 
     record PlaybackStoppedEvent(PlaybackHandle handle, StopReason reason) implements AudioEngineEvent {
+    }
+
+    record StreamUnderrunEvent(PlaybackHandle handle, long count) implements AudioEngineEvent {
     }
 }

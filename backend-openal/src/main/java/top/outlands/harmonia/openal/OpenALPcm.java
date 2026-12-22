@@ -28,8 +28,10 @@ final class OpenALPcm {
     }
 
     static void upload(int bufferId, AudioBuffer audio) {
-        var format = audio.format();
-        byte[] data = audio.data();
+        upload(bufferId, audio.data(), audio.format());
+    }
+
+    static void upload(int bufferId, byte[] data, PcmFormat format) {
         int alFormat = alFormat(format);
         if (format.bitsPerSample() == 8 && format.encoding() != PcmEncoding.IEEE_FLOAT) {
             if (format.signed()) {

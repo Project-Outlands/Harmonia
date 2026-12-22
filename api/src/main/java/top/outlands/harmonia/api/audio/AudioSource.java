@@ -35,6 +35,8 @@ public interface AudioSource {
 
     void setLooping(boolean looping);
 
+    void seek(long frameIndex);
+
     void play();
 
     void pause();

@@ -179,6 +179,11 @@ public final class ManagedAudioSource implements AudioSource {
     }
 
     @Override
+    public void seek(long frameIndex) {
+        commandSink.accept(new AudioCommand.SeekCommand(handle, frameIndex));
+    }
+
+    @Override
     public void play() {
         commandSink.accept(new AudioCommand.ResumeCommand(handle));
     }

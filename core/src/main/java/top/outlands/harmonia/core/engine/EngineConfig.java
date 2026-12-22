@@ -12,7 +12,9 @@ public record EngineConfig(
         AudioResourceResolver resourceResolver,
         int commandQueueCapacity,
         int maxCachedBuffers,
-        long maxCachedBytes
+        long maxCachedBytes,
+        int streamBufferSize,
+        int streamBufferCount
 ) {
     public EngineConfig {
         if (name == null || name.isBlank()) {
@@ -31,6 +33,12 @@ public record EngineConfig(
         }
         if (maxCachedBytes <= 0) {
             throw new IllegalArgumentException("maxCachedBytes must be positive");
+        }
+        if (streamBufferSize <= 0 || streamBufferSize % 2 != 0) {
+            throw new IllegalArgumentException("streamBufferSize must be positive and even");
+        }
+        if (streamBufferCount <= 0) {
+            throw new IllegalArgumentException("streamBufferCount must be positive");
         }
     }
 }

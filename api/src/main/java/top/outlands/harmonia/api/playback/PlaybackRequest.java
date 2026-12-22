@@ -10,6 +10,7 @@ import java.util.Objects;
 public record PlaybackRequest(
         AudioResourceKey resourceKey,
         PcmStream stream,
+        boolean streaming,
         boolean looping,
         float volume,
         float pitch,
@@ -54,6 +55,7 @@ public record PlaybackRequest(
                 null,
                 Objects.requireNonNull(stream, "stream"),
                 false,
+                false,
                 1.0F,
                 1.0F,
                 AudioPosition.ZERO,
@@ -67,10 +69,72 @@ public record PlaybackRequest(
         );
     }
 
+    public static PlaybackRequest stream(PcmStream stream, StreamingPolicy streamingPolicy) {
+        return stream(stream, streamingPolicy, false);
+    }
+
+    public static PlaybackRequest stream(PcmStream stream, StreamingPolicy streamingPolicy, boolean looping) {
+        return new PlaybackRequest(
+                null,
+                Objects.requireNonNull(stream, "stream"),
+                true,
+                looping,
+                1.0F,
+                1.0F,
+                AudioPosition.ZERO,
+                AudioVelocity.ZERO,
+                AttenuationModel.NONE,
+                RolloffModel.DEFAULT,
+                0.0F,
+                "master",
+                false,
+                streamingPolicy
+        );
+    }
+
+    public static PlaybackRequest streamingResource(AudioResourceKey resourceKey, StreamingPolicy streamingPolicy) {
+        return new PlaybackRequest(
+                Objects.requireNonNull(resourceKey, "resourceKey"),
+                null,
+                true,
+                false,
+                1.0F,
+                1.0F,
+                AudioPosition.ZERO,
+                AudioVelocity.ZERO,
+                AttenuationModel.NONE,
+                RolloffModel.DEFAULT,
+                0.0F,
+                "master",
+                false,
+                streamingPolicy
+        );
+    }
+
+    public PlaybackRequest withStream(PcmStream stream) {
+        return new PlaybackRequest(
+                null,
+                Objects.requireNonNull(stream, "stream"),
+                streaming,
+                looping,
+                volume,
+                pitch,
+                position,
+                velocity,
+                attenuation,
+                rolloff,
+                priority,
+                category,
+                relativeToListener,
+                streamingPolicy
+        );
+    }
+
     public static PlaybackRequest resource(AudioResourceKey resourceKey) {
         return new PlaybackRequest(
                 Objects.requireNonNull(resourceKey, "resourceKey"),
                 null,
+                false,
                 false,
                 1.0F,
                 1.0F,

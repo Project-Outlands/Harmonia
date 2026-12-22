@@ -21,6 +21,9 @@ public sealed interface AudioCommand permits
         AudioCommand.SetAttenuationCommand,
         AudioCommand.SetRolloffCommand,
         AudioCommand.SetLoopingCommand,
+        AudioCommand.SeekCommand,
+        AudioCommand.FeedRawAudioDataCommand,
+        AudioCommand.FinishRawInputCommand,
         AudioCommand.UpdateCommand,
         AudioCommand.ReloadCommand,
         AudioCommand.SuspendCommand,
@@ -62,6 +65,15 @@ public sealed interface AudioCommand permits
     }
 
     record SetLoopingCommand(PlaybackHandle handle, boolean looping) implements AudioCommand {
+    }
+
+    record SeekCommand(PlaybackHandle handle, long frameIndex) implements AudioCommand {
+    }
+
+    record FeedRawAudioDataCommand(PlaybackHandle handle, byte[] pcmData) implements AudioCommand {
+    }
+
+    record FinishRawInputCommand(PlaybackHandle handle) implements AudioCommand {
     }
 
     record UpdateCommand(long gameTimeNanos) implements AudioCommand {

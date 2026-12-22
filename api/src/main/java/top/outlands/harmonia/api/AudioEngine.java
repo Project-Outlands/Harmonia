@@ -4,6 +4,8 @@ import top.outlands.harmonia.api.AudioEngineInfo;
 import top.outlands.harmonia.api.AudioEngineState;
 import top.outlands.harmonia.api.audio.AudioSource;
 import top.outlands.harmonia.api.audio.AudioTask;
+import top.outlands.harmonia.api.format.PcmFormat;
+import top.outlands.harmonia.api.stream.StreamingPolicy;
 import top.outlands.harmonia.api.lifecycle.*;
 import top.outlands.harmonia.api.playback.PlaybackHandle;
 import top.outlands.harmonia.api.playback.PlaybackRequest;
@@ -28,6 +30,12 @@ public interface AudioEngine extends AutoCloseable {
     void pause(PlaybackHandle handle);
 
     void resume(PlaybackHandle handle);
+
+    PlaybackHandle openRawStream(PcmFormat format, StreamingPolicy streamingPolicy);
+
+    void feedRawAudioData(PlaybackHandle handle, byte[] pcmData);
+
+    void finishRawInput(PlaybackHandle handle);
 
     void update(long gameTimeNanos);
 

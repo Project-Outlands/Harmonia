@@ -8,6 +8,7 @@ import org.lwjgl.openal.ALC11;
 import top.outlands.harmonia.api.AudioException;
 import top.outlands.harmonia.api.audio.AudioBuffer;
 import top.outlands.harmonia.api.audio.AudioChannelId;
+import top.outlands.harmonia.api.format.PcmFormat;
 import top.outlands.harmonia.api.lifecycle.ContextGeneration;
 import top.outlands.harmonia.api.playback.PlaybackRequest;
 import top.outlands.harmonia.spi.backend.*;
@@ -16,6 +17,9 @@ import java.nio.IntBuffer;
 import java.util.Objects;
 
 public final class OpenALBackend implements AudioBackend {
+    public static final int DEFAULT_STREAM_BUFFER_SIZE = 65_536;
+    public static final int DEFAULT_STREAM_BUFFER_COUNT = 4;
+
     private final OpenALStatistics statistics = new OpenALStatistics();
 
     @Override
@@ -58,7 +62,7 @@ public final class OpenALBackend implements AudioBackend {
             var alcCapabilities = ALC.createCapabilities(openAlDevice.pointer());
             var alCapabilities = AL.createCapabilities(alcCapabilities);
             var backendCapabilities = new BackendCapabilities(
-                    false,
+                    true,
                     AL10.alIsExtensionPresent("AL_EXT_EFX"),
                     true,
                     true,
@@ -74,6 +78,40 @@ public final class OpenALBackend implements AudioBackend {
             return context;
         } catch (RuntimeException | Error e) {
             context.close();
+            throw e;
+        }
+    }
+
+    @Override
+    public BackendStreamingChannel createStreamingChannel(
+            BackendContext context,
+            PcmFormat format,
+            PlaybackRequest request
+    ) throws Exception {
+        var openAlContext = requireContext(context);
+        openAlContext.requireCurrent();
+        int pointer = org.lwjgl.openal.AL10.alGenSources();
+        OpenALErrorChecker.checkAl("alGenSources");
+        var channel = new OpenALStreamingChannel(
+                pointer,
+                new AudioChannelId(pointer),
+                format,
+                DEFAULT_STREAM_BUFFER_SIZE,
+                DEFAULT_STREAM_BUFFER_COUNT
+        );
+        try {
+            channel.setVolume(request.volume());
+            channel.setPitch(request.pitch());
+            channel.setPosition(request.position());
+            channel.setVelocity(request.velocity());
+            channel.setAttenuation(request.attenuation());
+            channel.setRolloff(request.rolloff());
+            channel.setLooping(request.looping());
+            channel.setRelative(request.relativeToListener());
+            statistics.channelCreated();
+            return channel;
+        } catch (RuntimeException | Error e) {
+            channel.close();
             throw e;
         }
     }
