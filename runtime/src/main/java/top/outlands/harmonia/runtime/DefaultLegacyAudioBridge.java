@@ -59,6 +59,11 @@ public final class DefaultLegacyAudioBridge implements LegacyAudioBridge {
     }
 
     @Override
+    public AudioEngine engine() {
+        return engine;
+    }
+
+    @Override
     public AudioSource engineSource(PlaybackHandle handle) {
         return engine.source(handle);
     }

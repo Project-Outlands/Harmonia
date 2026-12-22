@@ -4,7 +4,8 @@ plugins {
 }
 
 dependencies {
-    implementation project(':api')
-    implementation project(':core')
-    implementation project(':legacy-api')
+    api project(':api')
+    implementation project(':runtime')
+
+    compileOnly "top.outlands:outlands:${providers.gradleProperty('outlandsVersion').get()}:srg"
 }

@@ -1,5 +1,6 @@
 package top.outlands.harmonia.legacy;
 
+import top.outlands.harmonia.api.AudioEngine;
 import top.outlands.harmonia.api.audio.AudioBuffer;
 import top.outlands.harmonia.api.audio.AudioSource;
 import top.outlands.harmonia.api.format.PcmFormat;
@@ -11,6 +12,8 @@ public interface LegacyAudioBridge {
     void initialize();
 
     boolean isInitialized();
+
+    AudioEngine engine();
 
     AudioSource engineSource(PlaybackHandle handle);
 

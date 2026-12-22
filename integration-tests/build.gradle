@@ -6,6 +6,9 @@ dependencies {
     implementation project(':runtime')
     implementation project(':testkit')
     implementation project(':minecraft-1.12.2')
+    testImplementation "top.outlands:outlands:${providers.gradleProperty('outlandsVersion').get()}:srg"
+    testRuntimeOnly 'org.apache.commons:commons-lang3:3.22.0'
+    testRuntimeOnly 'com.google.guava:guava:33.7.2-jre'
 }
 
 sourceSets {

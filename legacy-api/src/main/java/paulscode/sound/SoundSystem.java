@@ -1,5 +1,6 @@
 package paulscode.sound;
 
+import top.outlands.harmonia.api.AudioEngine;
 import top.outlands.harmonia.api.audio.AudioBuffer;
 import top.outlands.harmonia.api.audio.AudioBufferId;
 import top.outlands.harmonia.api.audio.AudioSource;
@@ -108,6 +109,10 @@ public class SoundSystem {
                 throw new IllegalStateException(e);
             }
         }
+    }
+
+    public AudioEngine getAudioEngine() {
+        return requireBridge().engine();
     }
 
     public void cleanup() {
