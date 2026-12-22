@@ -7,3 +7,7 @@ dependencies {
     implementation project(':testkit')
     implementation project(':minecraft-1.12.2')
 }
+
+tasks.withType(Test).configureEach {
+    environment 'ALSOFT_DRIVERS', 'null'
+}

@@ -4,7 +4,7 @@ plugins {
 }
 
 dependencies {
-    implementation project(':api')
-    implementation project(':spi')
+    api project(':api')
+    api project(':spi')
     implementation 'org.lwjgl:lwjgl-openal'
 }

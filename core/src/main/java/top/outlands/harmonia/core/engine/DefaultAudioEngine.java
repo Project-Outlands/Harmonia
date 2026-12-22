@@ -285,7 +285,7 @@ public final class DefaultAudioEngine implements AudioEngine {
         try {
             var audioBuffer = readAllPcm(command.request());
             buffer = config.backend().createBuffer(requireContext(), audioBuffer);
-            channel = config.backend().createChannel(requireContext(), command.request());
+            channel = config.backend().createChannel(requireContext(), buffer, command.request());
             applyChannelSettings(channel, source);
             channelRegistry.register(handle.channelId(), channel);
             source.channel(channel);

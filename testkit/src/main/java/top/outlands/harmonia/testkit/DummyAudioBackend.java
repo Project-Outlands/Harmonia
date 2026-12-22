@@ -71,7 +71,7 @@ public final class DummyAudioBackend implements AudioBackend {
     }
 
     @Override
-    public BackendChannel createChannel(BackendContext context, PlaybackRequest request) {
+    public BackendChannel createChannel(BackendContext context, BackendBuffer buffer, PlaybackRequest request) {
         operations.add("createChannel");
         channelsCreated.incrementAndGet();
         return new DummyChannel(new AudioChannelId(channelsCreated.get()), request, operations);

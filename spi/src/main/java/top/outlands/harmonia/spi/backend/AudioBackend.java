@@ -13,5 +13,5 @@ public interface AudioBackend {
 
     BackendBuffer createBuffer(BackendContext context, AudioBuffer buffer) throws Exception;
 
-    BackendChannel createChannel(BackendContext context, PlaybackRequest request) throws Exception;
+    BackendChannel createChannel(BackendContext context, BackendBuffer buffer, PlaybackRequest request) throws Exception;
 }
