@@ -1,0 +1,10 @@
+plugins {
+    id 'harmonia.lwjgl'
+    id 'harmonia.publish'
+}
+
+dependencies {
+    implementation project(':api')
+    implementation project(':spi')
+    implementation 'org.lwjgl:lwjgl-openal'
+}

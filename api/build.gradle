@@ -1,0 +1,4 @@
+plugins {
+    id 'harmonia.java'
+    id 'harmonia.publish'
+}

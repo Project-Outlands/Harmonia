@@ -1,0 +1,9 @@
+plugins {
+    id 'harmonia.lwjgl'
+    id 'harmonia.publish'
+}
+
+dependencies {
+    implementation project(':codec-api')
+    implementation 'org.lwjgl:lwjgl-stb'
+}

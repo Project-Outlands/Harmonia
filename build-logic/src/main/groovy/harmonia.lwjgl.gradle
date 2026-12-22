@@ -1,0 +1,7 @@
+plugins {
+    id 'harmonia.java'
+}
+
+dependencies {
+    api(platform('org.lwjgl:lwjgl-bom:3.4.3'))
+}

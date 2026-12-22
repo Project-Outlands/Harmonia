@@ -1,0 +1,9 @@
+plugins {
+    id 'harmonia.test'
+}
+
+dependencies {
+    implementation project(':runtime')
+    implementation project(':testkit')
+    implementation project(':minecraft-1.12.2')
+}

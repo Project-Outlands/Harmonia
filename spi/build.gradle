@@ -1,0 +1,8 @@
+plugins {
+    id 'harmonia.java'
+    id 'harmonia.publish'
+}
+
+dependencies {
+    api project(':api')
+}

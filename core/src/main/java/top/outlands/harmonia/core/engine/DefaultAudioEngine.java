@@ -1,0 +1,546 @@
+package top.outlands.harmonia.core.engine;
+
+import top.outlands.harmonia.api.AudioEngine;
+import top.outlands.harmonia.api.AudioEngineInfo;
+import top.outlands.harmonia.api.AudioEngineState;
+import top.outlands.harmonia.api.AudioException;
+import top.outlands.harmonia.api.audio.*;
+import top.outlands.harmonia.api.lifecycle.*;
+import top.outlands.harmonia.api.playback.PlaybackHandle;
+import top.outlands.harmonia.api.playback.PlaybackRequest;
+import top.outlands.harmonia.api.resource.AudioResourceKey;
+import top.outlands.harmonia.core.channel.ChannelRegistry;
+import top.outlands.harmonia.core.command.AudioCommand;
+import top.outlands.harmonia.core.lifecycle.AudioEventPublisher;
+import top.outlands.harmonia.core.lifecycle.ContextGenerationManager;
+import top.outlands.harmonia.core.scheduler.AudioThreadExecutor;
+import top.outlands.harmonia.core.source.ManagedAudioSource;
+import top.outlands.harmonia.core.source.SourceRegistry;
+import top.outlands.harmonia.core.stats.EngineStatistics;
+import top.outlands.harmonia.spi.backend.*;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+
+public final class DefaultAudioEngine implements AudioEngine {
+    private final EngineConfig config;
+    private final AtomicReference<AudioEngineState> state = new AtomicReference<>(AudioEngineState.NEW);
+    private final ContextGenerationManager generationManager = new ContextGenerationManager();
+    private final AudioEventPublisher eventPublisher = new AudioEventPublisher();
+    private final SourceRegistry sourceRegistry = new SourceRegistry();
+    private final ChannelRegistry channelRegistry = new ChannelRegistry();
+    private final EngineStatistics statistics = new EngineStatistics();
+    private final AtomicLong sourceIds = new AtomicLong();
+    private final AtomicLong channelIds = new AtomicLong();
+    private final AtomicLong bufferIds = new AtomicLong();
+    private final AtomicLong commandSequences = new AtomicLong();
+    private final AudioThreadExecutor executor;
+
+    private volatile BackendDevice device;
+    private volatile BackendContext context;
+
+    public DefaultAudioEngine(EngineConfig config) {
+        this.config = Objects.requireNonNull(config, "config");
+        this.executor = new AudioThreadExecutor(
+                config.commandQueueCapacity(),
+                this::handleCommand,
+                this::handleAudioThreadError
+        );
+    }
+
+    @Override
+    public void initialize() {
+        requireState(AudioEngineState.NEW, "initialize");
+        transitionTo(AudioEngineState.INITIALIZING);
+        try {
+            await(submitCommand(new AudioCommand.InitializeCommand()));
+            transitionTo(AudioEngineState.RUNNING);
+        } catch (RuntimeException e) {
+            transitionTo(AudioEngineState.FAILED);
+            throw e;
+        }
+    }
+
+    @Override
+    public AudioEngineInfo info() {
+        return new AudioEngineInfo(config.name(), config.version(), config.backend().name());
+    }
+
+    @Override
+    public AudioEngineState state() {
+        return state.get();
+    }
+
+    @Override
+    public ContextGeneration contextGeneration() {
+        return generationManager.current();
+    }
+
+    @Override
+    public PlaybackHandle play(PlaybackRequest request) {
+        requireState(AudioEngineState.RUNNING, "play");
+        Objects.requireNonNull(request, "request");
+        if (request.resourceKey() != null) {
+            throw new AudioException("Resource-backed playback is not implemented until Phase 3");
+        }
+
+        var handle = new PlaybackHandle(
+                new AudioSourceId(sourceIds.incrementAndGet()),
+                new AudioChannelId(channelIds.incrementAndGet()),
+                generationManager.current(),
+                commandSequences.incrementAndGet()
+        );
+        var source = new ManagedAudioSource(
+                handle,
+                this::submitCommand,
+                request.volume(),
+                request.pitch(),
+                request.position(),
+                request.velocity(),
+                request.attenuation(),
+                request.rolloff(),
+                request.looping()
+        );
+        sourceRegistry.register(source);
+        try {
+            await(submitCommand(new AudioCommand.PlayCommand(handle, request)));
+            return handle;
+        } catch (RuntimeException e) {
+            sourceRegistry.remove(handle.sourceId());
+            source.state(PlaybackState.FAILED);
+            throw e;
+        }
+    }
+
+    @Override
+    public AudioSource source(PlaybackHandle handle) {
+        return requireSource(handle);
+    }
+
+    @Override
+    public void stop(PlaybackHandle handle) {
+        requireSource(handle);
+        await(submitCommand(new AudioCommand.StopCommand(handle, StopReason.USER_REQUESTED)));
+    }
+
+    @Override
+    public void pause(PlaybackHandle handle) {
+        requireSource(handle);
+        await(submitCommand(new AudioCommand.PauseCommand(handle)));
+    }
+
+    @Override
+    public void resume(PlaybackHandle handle) {
+        requireSource(handle);
+        await(submitCommand(new AudioCommand.ResumeCommand(handle)));
+    }
+
+    @Override
+    public void update(long gameTimeNanos) {
+        if (state.get() != AudioEngineState.CLOSED) {
+            submitCommand(new AudioCommand.UpdateCommand(gameTimeNanos));
+        }
+    }
+
+    @Override
+    public void reload(ReloadReason reason) {
+        requireState(AudioEngineState.RUNNING, "reload");
+        Objects.requireNonNull(reason, "reason");
+        transitionTo(AudioEngineState.RELOADING);
+        try {
+            await(submitCommand(new AudioCommand.ReloadCommand(reason)));
+            transitionTo(AudioEngineState.RUNNING);
+        } catch (RuntimeException e) {
+            transitionTo(AudioEngineState.FAILED);
+            throw e;
+        }
+    }
+
+    @Override
+    public void suspend() {
+        requireState(AudioEngineState.RUNNING, "suspend");
+        transitionTo(AudioEngineState.SUSPENDED);
+        try {
+            await(submitCommand(new AudioCommand.SuspendCommand()));
+        } catch (RuntimeException e) {
+            transitionTo(AudioEngineState.FAILED);
+            throw e;
+        }
+    }
+
+    @Override
+    public void resumeEngine() {
+        requireState(AudioEngineState.SUSPENDED, "resumeEngine");
+        transitionTo(AudioEngineState.RUNNING);
+        try {
+            await(submitCommand(new AudioCommand.ResumeEngineCommand()));
+        } catch (RuntimeException e) {
+            transitionTo(AudioEngineState.FAILED);
+            throw e;
+        }
+    }
+
+    @Override
+    public <T> CompletableFuture<T> submit(AudioTask<T> task) {
+        Objects.requireNonNull(task, "task");
+        if (state.get() == AudioEngineState.CLOSED) {
+            return CompletableFuture.failedFuture(new AudioException("Audio engine is closed"));
+        }
+        return executor.submit(task);
+    }
+
+    @Override
+    public <T> T executeOnAudioThread(AudioTask<T> task) {
+        return executor.execute(task);
+    }
+
+    @Override
+    public void addListener(AudioEngineListener listener) {
+        eventPublisher.addListener(listener);
+    }
+
+    @Override
+    public void removeListener(AudioEngineListener listener) {
+        eventPublisher.removeListener(listener);
+    }
+
+    @Override
+    public AudioEngineSnapshot snapshot() {
+        return new AudioEngineSnapshot(
+                state.get(),
+                generationManager.current(),
+                sourceRegistry.size(),
+                executor.queuedCommands(),
+                statistics.completedCommands(),
+                statistics.failedCommands()
+        );
+    }
+
+    @Override
+    public void close() {
+        if (state.get() == AudioEngineState.CLOSED) {
+            return;
+        }
+        try {
+            executor.submit(new AudioCommand.CloseCommand()).get(5, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (ExecutionException | TimeoutException e) {
+            handleAudioThreadError(e);
+        } finally {
+            executor.close();
+            transitionTo(AudioEngineState.CLOSED);
+        }
+    }
+
+    CompletableFuture<Void> submitCommand(AudioCommand command) {
+        if (state.get() == AudioEngineState.CLOSED) {
+            return CompletableFuture.failedFuture(new AudioException("Audio engine is closed"));
+        }
+        return executor.submit(command);
+    }
+
+    private void handleCommand(AudioCommand command) {
+        switch (command) {
+            case AudioCommand.InitializeCommand ignored -> openBackend();
+            case AudioCommand.PlayCommand play -> handlePlay(play);
+            case AudioCommand.StopCommand stop -> handleStop(stop);
+            case AudioCommand.PauseCommand pause -> handlePause(pause);
+            case AudioCommand.ResumeCommand resume -> handleResume(resume);
+            case AudioCommand.SetVolumeCommand set -> handleSetVolume(set);
+            case AudioCommand.SetPitchCommand set -> handleSetPitch(set);
+            case AudioCommand.SetPositionCommand set -> handleSetPosition(set);
+            case AudioCommand.SetVelocityCommand set -> handleSetVelocity(set);
+            case AudioCommand.SetAttenuationCommand set -> handleSetAttenuation(set);
+            case AudioCommand.SetRolloffCommand set -> handleSetRolloff(set);
+            case AudioCommand.SetLoopingCommand set -> handleSetLooping(set);
+            case AudioCommand.UpdateCommand ignored -> {
+                // Phase 1 has no per-tick backend work.
+            }
+            case AudioCommand.ReloadCommand ignored -> recreateBackend();
+            case AudioCommand.SuspendCommand ignored -> stopAllSources(StopReason.SUSPEND);
+            case AudioCommand.ResumeEngineCommand ignored -> {
+                // Sources stopped by suspend are intentionally not restarted in Phase 1.
+            }
+            case AudioCommand.CloseCommand ignored -> shutdownBackend();
+            case AudioCommand.TaskCommand<?> ignored -> {
+                throw new IllegalStateException("Task commands must be executed by AudioThreadExecutor");
+            }
+        }
+        statistics.commandCompleted();
+    }
+
+    private void handlePlay(AudioCommand.PlayCommand command) {
+        var handle = command.handle();
+        var source = requireSource(handle);
+        BackendBuffer buffer = null;
+        BackendChannel channel = null;
+        try {
+            var audioBuffer = readAllPcm(command.request());
+            buffer = config.backend().createBuffer(requireContext(), audioBuffer);
+            channel = config.backend().createChannel(requireContext(), command.request());
+            applyChannelSettings(channel, source);
+            channelRegistry.register(handle.channelId(), channel);
+            source.channel(channel);
+            channel.play();
+            source.state(PlaybackState.PLAYING);
+            eventPublisher.publish(new AudioEngineEvent.PlaybackStartedEvent(handle));
+        } catch (Exception e) {
+            closeQuietly(channel);
+            closeQuietly(buffer);
+            channelRegistry.remove(handle.channelId());
+            source.channel(null);
+            source.state(PlaybackState.FAILED);
+            eventPublisher.publish(new AudioEngineEvent.PlaybackStoppedEvent(handle, StopReason.FAILURE));
+            throw e instanceof RuntimeException runtime ? runtime : new AudioException("Playback failed", e);
+        }
+    }
+
+    private void handleStop(AudioCommand.StopCommand command) {
+        var source = sourceRegistry.get(command.handle().sourceId());
+        if (source == null) {
+            return;
+        }
+        var channel = source.channel();
+        if (channel != null) {
+            try {
+                channel.stop();
+            } finally {
+                closeQuietly(channel);
+            }
+        }
+        source.channel(null);
+        source.state(PlaybackState.STOPPED);
+        channelRegistry.remove(command.handle().channelId());
+        sourceRegistry.remove(command.handle().sourceId());
+        eventPublisher.publish(new AudioEngineEvent.PlaybackStoppedEvent(command.handle(), command.reason()));
+    }
+
+    private void handlePause(AudioCommand.PauseCommand command) {
+        var source = requireSource(command.handle());
+        var channel = source.channel();
+        if (channel != null) {
+            channel.pause();
+            source.state(PlaybackState.PAUSED);
+        }
+    }
+
+    private void handleResume(AudioCommand.ResumeCommand command) {
+        var source = requireSource(command.handle());
+        var channel = source.channel();
+        if (channel != null) {
+            channel.play();
+            source.state(PlaybackState.PLAYING);
+        }
+    }
+
+    private void handleSetVolume(AudioCommand.SetVolumeCommand command) {
+        var source = requireSource(command.handle());
+        source.setVolumeInternal(command.volume());
+        if (source.channel() != null) {
+            source.channel().setVolume(command.volume());
+        }
+    }
+
+    private void handleSetPitch(AudioCommand.SetPitchCommand command) {
+        var source = requireSource(command.handle());
+        source.setPitchInternal(command.pitch());
+        if (source.channel() != null) {
+            source.channel().setPitch(command.pitch());
+        }
+    }
+
+    private void handleSetPosition(AudioCommand.SetPositionCommand command) {
+        var source = requireSource(command.handle());
+        source.setPositionInternal(command.position());
+        if (source.channel() != null) {
+            source.channel().setPosition(command.position());
+        }
+    }
+
+    private void handleSetVelocity(AudioCommand.SetVelocityCommand command) {
+        var source = requireSource(command.handle());
+        source.setVelocityInternal(command.velocity());
+        if (source.channel() != null) {
+            source.channel().setVelocity(command.velocity());
+        }
+    }
+
+    private void handleSetAttenuation(AudioCommand.SetAttenuationCommand command) {
+        var source = requireSource(command.handle());
+        source.setAttenuationInternal(command.attenuation());
+        if (source.channel() != null) {
+            source.channel().setAttenuation(command.attenuation());
+        }
+    }
+
+    private void handleSetRolloff(AudioCommand.SetRolloffCommand command) {
+        var source = requireSource(command.handle());
+        source.setRolloffInternal(command.rolloff());
+        if (source.channel() != null) {
+            source.channel().setRolloff(command.rolloff());
+        }
+    }
+
+    private void handleSetLooping(AudioCommand.SetLoopingCommand command) {
+        var source = requireSource(command.handle());
+        source.setLoopingInternal(command.looping());
+        if (source.channel() != null) {
+            source.channel().setLooping(command.looping());
+        }
+    }
+
+    private void openBackend() {
+        try {
+            device = config.backend().openDevice();
+            context = config.backend().createContext(device, generationManager.current());
+            context.makeCurrent(Thread.currentThread());
+        } catch (Exception e) {
+            shutdownBackend();
+            throw e instanceof RuntimeException runtime ? runtime : new AudioException("Failed to initialize audio backend", e);
+        }
+    }
+
+    private void recreateBackend() {
+        stopAllSources(StopReason.CONTEXT_RECREATED);
+        shutdownBackend();
+        var generation = generationManager.next();
+        try {
+            device = config.backend().openDevice();
+            context = config.backend().createContext(device, generation);
+            context.makeCurrent(Thread.currentThread());
+            eventPublisher.publish(new AudioEngineEvent.ContextRecreatedEvent(generation));
+        } catch (Exception e) {
+            throw e instanceof RuntimeException runtime ? runtime : new AudioException("Failed to recreate audio context", e);
+        }
+    }
+
+    private void shutdownBackend() {
+        stopAllSources(StopReason.ENGINE_CLOSED);
+        var currentContext = context;
+        context = null;
+        if (currentContext != null) {
+            closeQuietly(currentContext);
+        }
+        var currentDevice = device;
+        device = null;
+        if (currentDevice != null) {
+            closeQuietly(currentDevice);
+        }
+        channelRegistry.clear();
+    }
+
+    private void stopAllSources(StopReason reason) {
+        for (var source : sourceRegistry.values()) {
+            handleStop(new AudioCommand.StopCommand(source.handle(), reason));
+        }
+    }
+
+    private AudioBuffer readAllPcm(PlaybackRequest request) throws IOException {
+        var stream = request.stream();
+        if (stream == null) {
+            throw new AudioException("Playback request has no PCM stream");
+        }
+        try (stream) {
+            var output = new ByteArrayOutputStream();
+            byte[] chunk = new byte[8192];
+            int read;
+            while ((read = stream.read(chunk, 0, chunk.length)) != -1) {
+                if (read == 0) {
+                    continue;
+                }
+                output.write(chunk, 0, read);
+            }
+            return new AudioBuffer(
+                    new AudioBufferId(bufferIds.incrementAndGet()),
+                    stream.format(),
+                    output.toByteArray()
+            );
+        }
+    }
+
+    private void applyChannelSettings(BackendChannel channel, ManagedAudioSource source) {
+        channel.setVolume(source.volume());
+        channel.setPitch(source.pitch());
+        channel.setPosition(source.position());
+        channel.setVelocity(source.velocity());
+        channel.setAttenuation(source.attenuation());
+        channel.setRolloff(source.rolloff());
+        channel.setLooping(source.looping());
+        channel.setRelative(false);
+    }
+
+    private ManagedAudioSource requireSource(PlaybackHandle handle) {
+        Objects.requireNonNull(handle, "handle");
+        if (!handle.generation().equals(generationManager.current())) {
+            throw new AudioException("Stale playback handle generation: " + handle.generation());
+        }
+        var source = sourceRegistry.get(handle.sourceId());
+        if (source == null) {
+            throw new AudioException("Unknown audio source: " + handle.sourceId());
+        }
+        return source;
+    }
+
+    private BackendContext requireContext() {
+        var current = context;
+        if (current == null) {
+            throw new AudioException("Audio backend context is not initialized");
+        }
+        return current;
+    }
+
+    private void requireState(AudioEngineState expected, String operation) {
+        var current = state.get();
+        if (current != expected) {
+            throw new AudioException("Cannot " + operation + " while engine is " + current + ", expected " + expected);
+        }
+    }
+
+    private void transitionTo(AudioEngineState next) {
+        var previous = state.getAndSet(next);
+        if (previous != next) {
+            eventPublisher.publish(new AudioEngineEvent.EngineStateChangedEvent(previous, next));
+        }
+    }
+
+    private void handleAudioThreadError(Throwable error) {
+        statistics.commandFailed();
+        if (state.get() != AudioEngineState.CLOSED) {
+            transitionTo(AudioEngineState.FAILED);
+        }
+    }
+
+    private static void await(CompletableFuture<Void> future) {
+        try {
+            future.get(5, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AudioException("Interrupted while waiting for audio command", e);
+        } catch (ExecutionException e) {
+            var cause = e.getCause();
+            throw cause instanceof AudioException audioException
+                    ? audioException
+                    : new AudioException("Audio command failed", cause);
+        } catch (TimeoutException e) {
+            throw new AudioException("Timed out while waiting for audio command", e);
+        }
+    }
+
+    private static void closeQuietly(AutoCloseable closeable) {
+        if (closeable != null) {
+            try {
+                closeable.close();
+            } catch (Exception ignored) {
+                // Best-effort cleanup during error and shutdown paths.
+            }
+        }
+    }
+}

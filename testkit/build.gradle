@@ -1,0 +1,12 @@
+plugins {
+    id 'harmonia.test'
+    id 'harmonia.publish'
+}
+
+dependencies {
+    api project(':api')
+    api project(':spi')
+    api project(':core')
+    implementation project(':backend-openal')
+    implementation project(':legacy-api')
+}

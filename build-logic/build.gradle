@@ -1,0 +1,6 @@
+plugins {
+    id 'groovy-gradle-plugin'
+}
+
+group = 'top.outlands.harmonia.buildlogic'
+version = '0.1.0-SNAPSHOT'

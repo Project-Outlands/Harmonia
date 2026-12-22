@@ -1,0 +1,19 @@
+plugins {
+    id 'base'
+}
+
+allprojects {
+    group = 'top.outlands.harmonia'
+    version = '0.1.0-SNAPSHOT'
+}
+
+tasks.named('build') {
+    dependsOn subprojects.collect { "${it.path}:build" }
+}
+
+tasks.register('apiBaseline') {
+    group = 'verification'
+    description = 'Generates the Paulscode API baseline and the current legacy-api compatibility report.'
+    dependsOn ':legacy-api:generatePaulscodeApiBaseline'
+    dependsOn ':legacy-api:legacyJapicmp'
+}

@@ -1,0 +1,10 @@
+plugins {
+    id 'harmonia.java'
+    id 'harmonia.publish'
+}
+
+dependencies {
+    api project(':api')
+    api project(':spi')
+    implementation project(':codec-api')
+}
