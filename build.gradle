@@ -17,3 +17,11 @@ tasks.register('apiBaseline') {
     dependsOn ':legacy-api:generatePaulscodeApiBaseline'
     dependsOn ':legacy-api:legacyJapicmp'
 }
+
+tasks.register('publishToOutlands') {
+    group = 'publishing'
+    description = 'Publishes all Harmonia modules to maven.'
+    dependsOn subprojects
+            .findAll { it.name != 'integration-tests' }
+            .collect { "${it.path}:publishAllPublicationsToOutlandsRepository" }
+}

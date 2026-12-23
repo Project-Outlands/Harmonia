@@ -8,4 +8,15 @@ publishing {
             from components.java
         }
     }
+
+    repositories {
+        maven {
+            name = 'Outlands'
+            url = uri('https://maven.outlands.top/releases/')
+            credentials {
+                username = providers.gradleProperty('outUsr').orNull
+                password = providers.gradleProperty('outPwd').orNull
+            }
+        }
+    }
 }
