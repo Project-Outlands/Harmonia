@@ -21,6 +21,7 @@ public final class OpenALBackend implements AudioBackend {
     public static final int DEFAULT_STREAM_BUFFER_COUNT = 4;
 
     private final OpenALStatistics statistics = new OpenALStatistics();
+    private final OpenALListener listener = new OpenALListener();
 
     @Override
     public String name() {
@@ -29,6 +30,10 @@ public final class OpenALBackend implements AudioBackend {
 
     public OpenALStatistics statistics() {
         return statistics;
+    }
+
+    OpenALListener listener() {
+        return listener;
     }
 
     @Override
@@ -74,6 +79,12 @@ public final class OpenALBackend implements AudioBackend {
                     alcCapabilities.ALC_EXT_thread_local_context,
                     backendCapabilities
             ));
+            // Bind the capabilities to this thread now that they exist, then switch OpenAL's own distance model off:
+            // attenuation is computed per source (OpenALDistance) and applied through AL_GAIN, because the model is
+            // context-wide and would be reset by every source that set it.
+            context.makeCurrent(Thread.currentThread());
+            AL10.alDistanceModel(AL10.AL_NONE);
+            OpenALErrorChecker.checkAl("alDistanceModel");
             statistics.contextCreated();
             return context;
         } catch (RuntimeException | Error e) {
@@ -97,7 +108,8 @@ public final class OpenALBackend implements AudioBackend {
                 new AudioChannelId(pointer),
                 format,
                 DEFAULT_STREAM_BUFFER_SIZE,
-                DEFAULT_STREAM_BUFFER_COUNT
+                DEFAULT_STREAM_BUFFER_COUNT,
+                listener
         );
         try {
             channel.setVolume(request.volume());
@@ -139,7 +151,7 @@ public final class OpenALBackend implements AudioBackend {
         var openAlBuffer = requireBuffer(buffer);
         int pointer = org.lwjgl.openal.AL10.alGenSources();
         OpenALErrorChecker.checkAl("alGenSources");
-        var channel = new OpenALChannel(pointer, new AudioChannelId(pointer), openAlBuffer.pointer());
+        var channel = new OpenALChannel(pointer, new AudioChannelId(pointer), openAlBuffer.pointer(), listener);
         try {
             org.lwjgl.openal.AL10.alSourcei(pointer, org.lwjgl.openal.AL10.AL_BUFFER, openAlBuffer.pointer());
             OpenALErrorChecker.checkAl("alSourcei(AL_BUFFER)");

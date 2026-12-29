@@ -1,14 +1,14 @@
 package top.outlands.harmonia.openal;
 
 import org.lwjgl.openal.AL10;
-import org.lwjgl.openal.AL11;
 import top.outlands.harmonia.api.audio.*;
 import top.outlands.harmonia.spi.backend.BackendChannel;
 
-public final class OpenALChannel implements BackendChannel {
+public final class OpenALChannel implements BackendChannel, OpenALListener.Channel {
     private final int pointer;
     private final AudioChannelId id;
     private final int bufferPointer;
+    private final OpenALListener listener;
     private volatile boolean closed;
     private volatile float volume = 1.0F;
     private volatile float pitch = 1.0F;
@@ -19,10 +19,12 @@ public final class OpenALChannel implements BackendChannel {
     private volatile boolean looping;
     private volatile boolean relative;
 
-    OpenALChannel(int pointer, AudioChannelId id, int bufferPointer) {
+    OpenALChannel(int pointer, AudioChannelId id, int bufferPointer, OpenALListener listener) {
         this.pointer = pointer;
         this.id = id;
         this.bufferPointer = bufferPointer;
+        this.listener = listener;
+        listener.register(this);
     }
 
     int pointer() {
@@ -65,9 +67,8 @@ public final class OpenALChannel implements BackendChannel {
 
     @Override
     public void setVolume(float volume) {
-        AL10.alSourcef(pointer, AL10.AL_GAIN, volume);
-        OpenALErrorChecker.checkAl("alSourcef(AL_GAIN)");
         this.volume = volume;
+        applyGain();
     }
 
     @Override
@@ -82,6 +83,7 @@ public final class OpenALChannel implements BackendChannel {
         AL10.alSource3f(pointer, AL10.AL_POSITION, position.x(), position.y(), position.z());
         OpenALErrorChecker.checkAl("alSource3f(AL_POSITION)");
         this.position = position;
+        applyGain();
     }
 
     @Override
@@ -93,22 +95,14 @@ public final class OpenALChannel implements BackendChannel {
 
     @Override
     public void setAttenuation(AttenuationModel attenuation) {
-        int model = switch (attenuation) {
-            case NONE -> AL10.AL_NONE;
-            case LINEAR -> AL11.AL_LINEAR_DISTANCE;
-            case EXPONENTIAL -> AL11.AL_EXPONENT_DISTANCE;
-            case INVERSE -> AL10.AL_INVERSE_DISTANCE;
-        };
-        AL10.alDistanceModel(model);
-        OpenALErrorChecker.checkAl("alDistanceModel");
         this.attenuation = attenuation;
+        applyGain();
     }
 
     @Override
     public void setRolloff(RolloffModel rolloff) {
-        AL10.alSourcef(pointer, AL10.AL_ROLLOFF_FACTOR, rolloff.factor());
-        OpenALErrorChecker.checkAl("alSourcef(AL_ROLLOFF_FACTOR)");
         this.rolloff = rolloff;
+        applyGain();
     }
 
     @Override
@@ -123,6 +117,16 @@ public final class OpenALChannel implements BackendChannel {
         AL10.alSourcei(pointer, AL10.AL_SOURCE_RELATIVE, relative ? AL10.AL_TRUE : AL10.AL_FALSE);
         OpenALErrorChecker.checkAl("alSourcei(AL_SOURCE_RELATIVE)");
         this.relative = relative;
+        applyGain();
+    }
+
+    @Override
+    public void listenerMoved() {
+        applyGain();
+    }
+
+    private void applyGain() {
+        OpenALDistance.applyGain(pointer, volume, listener.position(), position, attenuation, rolloff, relative);
     }
 
     @Override
@@ -131,6 +135,7 @@ public final class OpenALChannel implements BackendChannel {
             return;
         }
         closed = true;
+        listener.unregister(this);
         try {
             AL10.alSourceStop(pointer);
             AL10.alDeleteSources(pointer);

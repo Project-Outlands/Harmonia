@@ -68,6 +68,8 @@ public final class OpenALContext implements BackendContext {
         requireCurrent();
         AL10.alListener3f(AL10.AL_POSITION, x, y, z);
         OpenALErrorChecker.checkAl("alListener3f(AL_POSITION)");
+        // Panning uses the OpenAL listener; distance attenuation is computed from this position.
+        backend.listener().setPosition(x, y, z);
     }
 
     @Override

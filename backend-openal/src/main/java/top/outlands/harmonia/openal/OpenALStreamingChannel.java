@@ -1,7 +1,6 @@
 package top.outlands.harmonia.openal;
 
 import org.lwjgl.openal.AL10;
-import org.lwjgl.openal.AL11;
 import top.outlands.harmonia.api.audio.*;
 import top.outlands.harmonia.api.format.PcmFormat;
 import top.outlands.harmonia.spi.backend.BackendStreamingChannel;
@@ -9,12 +8,13 @@ import top.outlands.harmonia.spi.backend.BackendStreamingChannel;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 
-public final class OpenALStreamingChannel implements BackendStreamingChannel {
+public final class OpenALStreamingChannel implements BackendStreamingChannel, OpenALListener.Channel {
     private final int source;
     private final AudioChannelId id;
     private final PcmFormat format;
     private final int bufferSize;
     private final int bufferCount;
+    private final OpenALListener listener;
     private final ArrayDeque<Integer> freeBuffers = new ArrayDeque<>();
     private final ArrayDeque<Integer> queuedBuffers = new ArrayDeque<>();
     private volatile boolean closed;
@@ -33,19 +33,26 @@ public final class OpenALStreamingChannel implements BackendStreamingChannel {
             AudioChannelId id,
             PcmFormat format,
             int bufferSize,
-            int bufferCount
+            int bufferCount,
+            OpenALListener listener
     ) {
         this.source = source;
         this.id = id;
         this.format = format;
         this.bufferSize = bufferSize;
         this.bufferCount = bufferCount;
+        this.listener = listener;
         int[] buffers = new int[bufferCount];
         AL10.alGenBuffers(buffers);
         OpenALErrorChecker.checkAl("alGenBuffers");
         for (int buffer : buffers) {
             freeBuffers.add(buffer);
         }
+        listener.register(this);
+    }
+
+    int pointer() {
+        return source;
     }
 
     @Override
@@ -153,9 +160,8 @@ public final class OpenALStreamingChannel implements BackendStreamingChannel {
 
     @Override
     public void setVolume(float volume) {
-        AL10.alSourcef(source, AL10.AL_GAIN, volume);
-        OpenALErrorChecker.checkAl("alSourcef(AL_GAIN)");
         this.volume = volume;
+        applyGain();
     }
 
     @Override
@@ -170,6 +176,7 @@ public final class OpenALStreamingChannel implements BackendStreamingChannel {
         AL10.alSource3f(source, AL10.AL_POSITION, position.x(), position.y(), position.z());
         OpenALErrorChecker.checkAl("alSource3f(AL_POSITION)");
         this.position = position;
+        applyGain();
     }
 
     @Override
@@ -181,22 +188,14 @@ public final class OpenALStreamingChannel implements BackendStreamingChannel {
 
     @Override
     public void setAttenuation(AttenuationModel attenuation) {
-        int model = switch (attenuation) {
-            case NONE -> AL10.AL_NONE;
-            case LINEAR -> AL11.AL_LINEAR_DISTANCE;
-            case EXPONENTIAL -> AL11.AL_EXPONENT_DISTANCE;
-            case INVERSE -> AL10.AL_INVERSE_DISTANCE;
-        };
-        AL10.alDistanceModel(model);
-        OpenALErrorChecker.checkAl("alDistanceModel");
         this.attenuation = attenuation;
+        applyGain();
     }
 
     @Override
     public void setRolloff(RolloffModel rolloff) {
-        AL10.alSourcef(source, AL10.AL_ROLLOFF_FACTOR, rolloff.factor());
-        OpenALErrorChecker.checkAl("alSourcef(AL_ROLLOFF_FACTOR)");
         this.rolloff = rolloff;
+        applyGain();
     }
 
     /**
@@ -214,6 +213,16 @@ public final class OpenALStreamingChannel implements BackendStreamingChannel {
         AL10.alSourcei(source, AL10.AL_SOURCE_RELATIVE, relative ? AL10.AL_TRUE : AL10.AL_FALSE);
         OpenALErrorChecker.checkAl("alSourcei(AL_SOURCE_RELATIVE)");
         this.relative = relative;
+        applyGain();
+    }
+
+    @Override
+    public void listenerMoved() {
+        applyGain();
+    }
+
+    private void applyGain() {
+        OpenALDistance.applyGain(source, volume, listener.position(), position, attenuation, rolloff, relative);
     }
 
     @Override
@@ -222,6 +231,7 @@ public final class OpenALStreamingChannel implements BackendStreamingChannel {
             return;
         }
         closed = true;
+        listener.unregister(this);
         try {
             AL10.alSourceStop(source);
             AL10.alSourcei(source, AL10.AL_BUFFER, 0);
