@@ -23,7 +23,8 @@ public final class StbVorbisDecoder implements AudioDecoder {
         }
 
         ByteBuffer encodedData = MemoryUtil.memAlloc(bytes.length);
-        STBVorbisInfo info = STBVorbisInfo.create();
+        // malloc() pairs with Struct.free(); create() wraps a JVM-direct ByteBuffer and must not be freed with jemalloc.
+        STBVorbisInfo info = STBVorbisInfo.malloc();
         long decoder = 0L;
         try {
             encodedData.put(bytes).flip();

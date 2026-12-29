@@ -3,6 +3,7 @@ package top.outlands.harmonia.runtime;
 import paulscode.sound.FilenameURL;
 import paulscode.sound.ICodec;
 import top.outlands.harmonia.api.AudioEngine;
+import top.outlands.harmonia.api.AudioException;
 import top.outlands.harmonia.api.audio.*;
 import top.outlands.harmonia.api.playback.PlaybackHandle;
 import top.outlands.harmonia.api.playback.PlaybackRequest;
@@ -65,7 +66,22 @@ public final class DefaultLegacyAudioBridge implements LegacyAudioBridge {
 
     @Override
     public AudioSource engineSource(PlaybackHandle handle) {
-        return engine.source(handle);
+        return source(handle);
+    }
+
+    private AudioSource source(PlaybackHandle handle) {
+        try {
+            return engine.source(handle);
+        } catch (AudioException e) {
+            if (isUnknownSource(e)) {
+                return null;
+            }
+            throw e;
+        }
+    }
+
+    private static boolean isUnknownSource(AudioException exception) {
+        return exception.getMessage() != null && exception.getMessage().startsWith("Unknown audio source:");
     }
 
     @Override
@@ -128,63 +144,103 @@ public final class DefaultLegacyAudioBridge implements LegacyAudioBridge {
 
     @Override
     public void stop(PlaybackHandle handle) {
-        engine.stop(handle);
+        try {
+            engine.stop(handle);
+        } catch (AudioException e) {
+            if (!isUnknownSource(e)) {
+                throw e;
+            }
+        }
     }
 
     @Override
     public void pause(PlaybackHandle handle) {
-        engine.pause(handle);
+        try {
+            engine.pause(handle);
+        } catch (AudioException e) {
+            if (!isUnknownSource(e)) {
+                throw e;
+            }
+        }
     }
 
     @Override
     public void resume(PlaybackHandle handle) {
-        engine.resume(handle);
+        try {
+            engine.resume(handle);
+        } catch (AudioException e) {
+            if (!isUnknownSource(e)) {
+                throw e;
+            }
+        }
     }
 
     @Override
     public void setVolume(PlaybackHandle handle, float volume) {
-        engine.source(handle).setVolume(scaledVolume(volume));
+        AudioSource source = source(handle);
+        if (source != null) {
+            source.setVolume(scaledVolume(volume));
+        }
     }
 
     @Override
     public float getVolume(PlaybackHandle handle) {
-        float volume = engine.source(handle).volume();
-        return volume;
+        AudioSource source = source(handle);
+        return source == null ? 0.0F : source.volume();
     }
 
     @Override
     public void setPitch(PlaybackHandle handle, float pitch) {
-        engine.source(handle).setPitch(pitch);
+        AudioSource source = source(handle);
+        if (source != null) {
+            source.setPitch(pitch);
+        }
     }
 
     @Override
     public float getPitch(PlaybackHandle handle) {
-        return engine.source(handle).pitch();
+        AudioSource source = source(handle);
+        return source == null ? 1.0F : source.pitch();
     }
 
     @Override
     public void setPosition(PlaybackHandle handle, float x, float y, float z) {
-        engine.source(handle).setPosition(new AudioPosition(x, y, z));
+        AudioSource source = source(handle);
+        if (source != null) {
+            source.setPosition(new AudioPosition(x, y, z));
+        }
     }
 
     @Override
     public void setVelocity(PlaybackHandle handle, float x, float y, float z) {
-        engine.source(handle).setVelocity(new AudioVelocity(x, y, z));
+        AudioSource source = source(handle);
+        if (source != null) {
+            source.setVelocity(new AudioVelocity(x, y, z));
+        }
     }
 
     @Override
     public void setAttenuation(PlaybackHandle handle, int model) {
-        engine.source(handle).setAttenuation(attenuation(model));
+        AudioSource source = source(handle);
+        if (source != null) {
+            source.setAttenuation(attenuation(model));
+        }
     }
 
     @Override
     public void setDistOrRoll(PlaybackHandle handle, float value) {
-        engine.source(handle).setRolloff(new RolloffModel(value));
+        AudioSource source = source(handle);
+        if (source != null) {
+            source.setRolloff(new RolloffModel(value));
+        }
     }
 
     @Override
     public void setLooping(PlaybackHandle handle, boolean looping) {
-        engine.source(handle).setLooping(looping);
+        AudioSource source = source(handle);
+        if (source != null) {
+            source.setLooping(looping);
+        }
     }
 
     @Override

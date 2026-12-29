@@ -4,6 +4,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import top.outlands.harmonia.api.AudioEngineState;
 import top.outlands.harmonia.api.audio.AudioPosition;
+import top.outlands.harmonia.api.playback.PlaybackHandle;
+import top.outlands.harmonia.api.stream.StreamingPolicy;
+import top.outlands.harmonia.legacy.LegacyPlaybackOptions;
 import top.outlands.harmonia.runtime.DefaultLegacyAudioBridge;
 import top.outlands.harmonia.legacy.LegacyBridges;
 import top.outlands.harmonia.testkit.AudioTestFixtures;
@@ -165,6 +168,85 @@ class LegacyApiCompatibilityTest {
             assertTrue(system.playing("delayed"));
             assertEquals(0.3F, bridge.engineSource(source.playbackHandle()).volume(), 0.001F);
             assertEquals(0.8F, bridge.engineSource(source.playbackHandle()).pitch(), 0.001F);
+        } finally {
+            system.cleanup();
+        }
+    }
+
+    @Test
+    void staleLegacyHandlesAreIgnored() throws Exception {
+        var backend = new DummyAudioBackend();
+        var engine = AudioTestFixtures.newEngine(backend);
+        var bridge = new DefaultLegacyAudioBridge(engine);
+        var system = new SoundSystem(bridge);
+        Path wav = tempDir.resolve("stale.wav");
+        Files.write(wav, wavBytes());
+        try {
+            system.initialize();
+            String name = system.quickPlay(false, wav.toUri().toURL(), "stale.wav", false,
+                    0.0F, 0.0F, 0.0F, SoundSystemConfig.ATTENUATION_NONE, 0.03F);
+            PlaybackHandle handle = system.soundLibrary.getSource(name).playbackHandle();
+            system.removeSource(name);
+
+            assertNull(bridge.engineSource(handle));
+            assertDoesNotThrow(() -> bridge.stop(handle));
+            assertDoesNotThrow(() -> bridge.pause(handle));
+            assertDoesNotThrow(() -> bridge.resume(handle));
+            assertDoesNotThrow(() -> bridge.setVolume(handle, 0.5F));
+            assertDoesNotThrow(() -> bridge.setPitch(handle, 1.0F));
+            assertDoesNotThrow(() -> bridge.setPosition(handle, 1.0F, 2.0F, 3.0F));
+            assertDoesNotThrow(() -> bridge.setLooping(handle, true));
+        } finally {
+            system.cleanup();
+        }
+    }
+
+    @Test
+    void removeSourceCleansUpTheLegacySource() throws Exception {
+        var backend = new DummyAudioBackend();
+        var engine = AudioTestFixtures.newEngine(backend);
+        var bridge = new DefaultLegacyAudioBridge(engine);
+        var system = new SoundSystem(bridge);
+        Path wav = tempDir.resolve("cleanup.wav");
+        Files.write(wav, wavBytes());
+        try {
+            system.initialize();
+            String name = system.quickPlay(false, wav.toUri().toURL(), "cleanup.wav", false,
+                    0.0F, 0.0F, 0.0F, SoundSystemConfig.ATTENUATION_NONE, 0.03F);
+            Source source = system.soundLibrary.getSource(name);
+            assertNotNull(source.playbackHandle());
+            assertTrue(source.active());
+
+            system.removeSource(name);
+
+            assertNull(system.soundLibrary.getSource(name));
+            assertNull(source.playbackHandle());
+            assertFalse(source.active());
+            assertFalse(source.playing());
+        } finally {
+            system.cleanup();
+        }
+    }
+
+    @Test
+    void decodedStreamsBlockInsteadOfDroppingSamples() throws Exception {
+        var backend = new DummyAudioBackend();
+        var engine = AudioTestFixtures.newEngine(backend);
+        var bridge = new DefaultLegacyAudioBridge(engine);
+        var system = new SoundSystem(bridge);
+        try {
+            var options = SoundSystem.class.getDeclaredMethod("options", Source.class);
+            options.setAccessible(true);
+
+            Source streaming = new Source(false, true, false, "music", new FilenameURL("music.ogg"), null,
+                    0.0F, 0.0F, 0.0F, SoundSystemConfig.ATTENUATION_NONE, 0.03F, false);
+            Source raw = new Source(new AudioFormat(44_100, 16, 1, true, false), false, "raw",
+                    0.0F, 0.0F, 0.0F, SoundSystemConfig.ATTENUATION_NONE, 0.03F);
+
+            assertEquals(StreamingPolicy.BLOCK,
+                    ((LegacyPlaybackOptions) options.invoke(system, streaming)).streamingPolicy());
+            assertEquals(StreamingPolicy.DROP_OLDEST,
+                    ((LegacyPlaybackOptions) options.invoke(system, raw)).streamingPolicy());
         } finally {
             system.cleanup();
         }

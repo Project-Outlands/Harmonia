@@ -247,12 +247,28 @@ public class Library {
         sourceMap.putAll(sources);
     }
 
+    /**
+     * Drops a source from the library and releases what it holds, the way the original Paulscode library does.
+     * Cleanup runs under THREAD_SYNC so it cannot race the compatibility ticker, which walks the same sources.
+     */
     public void removeSource(String sourcename) {
-        sourceMap.remove(sourcename);
+        synchronized (SoundSystemConfig.THREAD_SYNC) {
+            Source source = sourceMap.remove(sourcename);
+            if (source != null) {
+                source.cleanup();
+            }
+        }
     }
 
     public void removeTemporarySources() {
-        sourceMap.values().removeIf(source -> source.temporary);
+        synchronized (SoundSystemConfig.THREAD_SYNC) {
+            for (String sourcename : new LinkedList<>(sourceMap.keySet())) {
+                Source source = sourceMap.get(sourcename);
+                if (source != null && source.temporary) {
+                    removeSource(sourcename);
+                }
+            }
+        }
     }
 
     public void replaySources() {

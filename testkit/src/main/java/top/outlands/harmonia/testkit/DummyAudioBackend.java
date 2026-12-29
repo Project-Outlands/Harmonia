@@ -16,6 +16,7 @@ public final class DummyAudioBackend implements AudioBackend {
     private final AtomicInteger buffersCreated = new AtomicInteger();
     private final AtomicInteger channelsCreated = new AtomicInteger();
     private final List<String> operations = new CopyOnWriteArrayList<>();
+    private final List<DummyChannel> staticChannels = new CopyOnWriteArrayList<>();
     private volatile boolean failOpenDevice;
 
     public void failOpenDevice(boolean fail) {
@@ -40,6 +41,10 @@ public final class DummyAudioBackend implements AudioBackend {
 
     public int channelsCreated() {
         return channelsCreated.get();
+    }
+
+    public void finishStaticChannels() {
+        staticChannels.forEach(DummyChannel::finish);
     }
 
     @Override
@@ -75,7 +80,9 @@ public final class DummyAudioBackend implements AudioBackend {
     public BackendChannel createChannel(BackendContext context, BackendBuffer buffer, PlaybackRequest request) {
         operations.add("createChannel");
         channelsCreated.incrementAndGet();
-        return new DummyChannel(new AudioChannelId(channelsCreated.get()), request, operations);
+        var channel = new DummyChannel(new AudioChannelId(channelsCreated.get()), request, operations);
+        staticChannels.add(channel);
+        return channel;
     }
 
     @Override
@@ -215,6 +222,10 @@ public final class DummyAudioBackend implements AudioBackend {
         public void stop() {
             playing = false;
             operations.add("stop:" + id.value());
+        }
+
+        public void finish() {
+            playing = false;
         }
 
         @Override

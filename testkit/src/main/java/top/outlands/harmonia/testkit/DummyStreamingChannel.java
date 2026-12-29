@@ -163,6 +163,7 @@ public final class DummyStreamingChannel implements BackendStreamingChannel {
     @Override
     public void setLooping(boolean looping) {
         this.looping = looping;
+        operations.add("loopingStream:" + id.value() + ":" + looping);
     }
 
     @Override

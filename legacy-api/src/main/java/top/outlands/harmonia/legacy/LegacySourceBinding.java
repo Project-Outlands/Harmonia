@@ -6,6 +6,7 @@ import top.outlands.harmonia.api.audio.AudioSource;
 import top.outlands.harmonia.api.audio.AudioVelocity;
 import top.outlands.harmonia.api.audio.AttenuationModel;
 import top.outlands.harmonia.api.audio.RolloffModel;
+import top.outlands.harmonia.api.playback.PlaybackHandle;
 
 import java.util.Map;
 
@@ -15,41 +16,39 @@ public final class LegacySourceBinding {
 
     public static void sync(Map<String, Source> sources, LegacyAudioBridge bridge) {
         for (Source source : sources.values()) {
-            if (source.playbackHandle() == null) {
+            // Read the handle once: another thread may remove and clean up the source while this loop runs.
+            PlaybackHandle handle = source.playbackHandle();
+            if (handle == null) {
                 continue;
             }
-            if (source.removed) {
-                bridge.stop(source.playbackHandle());
-                continue;
-            }
-            AudioSource modern = bridge.engineSource(source.playbackHandle());
+            AudioSource modern = bridge.engineSource(handle);
             if (modern == null) {
                 continue;
             }
             if (!same(source.sourceVolume, modern.volume())) {
-                bridge.setVolume(source.playbackHandle(), source.sourceVolume);
+                bridge.setVolume(handle, source.sourceVolume);
             }
             if (!same(source.getPitch(), modern.pitch())) {
-                bridge.setPitch(source.playbackHandle(), source.getPitch());
+                bridge.setPitch(handle, source.getPitch());
             }
             if (!same(source.position.x, modern.position().x())
                     || !same(source.position.y, modern.position().y())
                     || !same(source.position.z, modern.position().z())) {
-                bridge.setPosition(source.playbackHandle(), source.position.x, source.position.y, source.position.z);
+                bridge.setPosition(handle, source.position.x, source.position.y, source.position.z);
             }
             if (!same(source.velocity.x, modern.velocity().x())
                     || !same(source.velocity.y, modern.velocity().y())
                     || !same(source.velocity.z, modern.velocity().z())) {
-                bridge.setVelocity(source.playbackHandle(), source.velocity.x, source.velocity.y, source.velocity.z);
+                bridge.setVelocity(handle, source.velocity.x, source.velocity.y, source.velocity.z);
             }
             if (source.toLoop != modern.looping()) {
-                bridge.setLooping(source.playbackHandle(), source.toLoop);
+                bridge.setLooping(handle, source.toLoop);
             }
             if (legacyAttenuation(source.attModel) != modern.attenuation()) {
-                bridge.setAttenuation(source.playbackHandle(), source.attModel);
+                bridge.setAttenuation(handle, source.attModel);
             }
             if (!same(source.distOrRoll, modern.rolloff().factor())) {
-                bridge.setDistOrRoll(source.playbackHandle(), source.distOrRoll);
+                bridge.setDistOrRoll(handle, source.distOrRoll);
             }
         }
     }

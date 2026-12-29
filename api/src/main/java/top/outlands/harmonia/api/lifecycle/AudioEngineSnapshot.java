@@ -8,6 +8,7 @@ public record AudioEngineSnapshot(
         int activeSources,
         int queuedCommands,
         long completedCommands,
-        long failedCommands
+        long failedCommands,
+        long droppedCommands
 ) {
 }

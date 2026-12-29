@@ -17,12 +17,16 @@ public final class AudioTestFixtures {
     }
 
     public static AudioEngine newEngine(AudioBackend backend, AudioResourceResolver resolver) {
+        return newEngine(backend, resolver, 64);
+    }
+
+    public static AudioEngine newEngine(AudioBackend backend, AudioResourceResolver resolver, int commandQueueCapacity) {
         return AudioEngines.create(new EngineConfig(
                 "harmonia-test",
                 "test",
                 backend,
                 resolver,
-                64,
+                commandQueueCapacity,
                 256,
                 64L * 1024L * 1024L,
                 65_536,

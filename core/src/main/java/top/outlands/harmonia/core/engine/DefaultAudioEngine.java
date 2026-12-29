@@ -39,6 +39,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 public final class DefaultAudioEngine implements AudioEngine {
+    private static final System.Logger LOGGER = System.getLogger(DefaultAudioEngine.class.getName());
+
     private final EngineConfig config;
     private final AtomicReference<AudioEngineState> state = new AtomicReference<>(AudioEngineState.NEW);
     private final ContextGenerationManager generationManager = new ContextGenerationManager();
@@ -339,7 +341,8 @@ public final class DefaultAudioEngine implements AudioEngine {
                 sourceRegistry.size(),
                 executor.queuedCommands(),
                 statistics.completedCommands(),
-                statistics.failedCommands()
+                statistics.failedCommands(),
+                statistics.droppedCommands()
         );
     }
 
@@ -364,7 +367,18 @@ public final class DefaultAudioEngine implements AudioEngine {
         if (state.get() == AudioEngineState.CLOSED) {
             return CompletableFuture.failedFuture(new AudioException("Audio engine is closed"));
         }
-        return executor.submit(command);
+        var future = executor.submit(command);
+        if (future.isCompletedExceptionally()) {
+            long dropped = statistics.commandDropped();
+            if (dropped == 1L || dropped % 1_000L == 0L) {
+                LOGGER.log(
+                        System.Logger.Level.WARNING,
+                        "Dropped audio command {0}: the command queue is full or the audio thread is closed",
+                        command.getClass().getSimpleName()
+                );
+            }
+        }
+        return future;
     }
 
     private void handleCommand(AudioCommand command) {
@@ -388,7 +402,10 @@ public final class DefaultAudioEngine implements AudioEngine {
             case AudioCommand.SetListenerPositionCommand set -> handleSetListenerPosition(set);
             case AudioCommand.SetListenerOrientationCommand set -> handleSetListenerOrientation(set);
             case AudioCommand.SetListenerVelocityCommand set -> handleSetListenerVelocity(set);
-            case AudioCommand.UpdateCommand ignored -> streamSessionManager.updateAll();
+            case AudioCommand.UpdateCommand ignored -> {
+                streamSessionManager.updateAll();
+                updateStaticSources();
+            }
             case AudioCommand.ReloadCommand ignored -> recreateBackend();
             case AudioCommand.SuspendCommand ignored -> stopAllSources(StopReason.SUSPEND);
             case AudioCommand.ResumeEngineCommand ignored -> {
@@ -587,6 +604,18 @@ public final class DefaultAudioEngine implements AudioEngine {
         eventPublisher.publish(new AudioEngineEvent.PlaybackStoppedEvent(handle, reason));
     }
 
+    private void updateStaticSources() {
+        for (var source : sourceRegistry.values()) {
+            if (source.state() != PlaybackState.PLAYING || streamSessionManager.get(source.handle()) != null) {
+                continue;
+            }
+            var channel = source.channel();
+            if (channel != null && !channel.playing()) {
+                handleStreamEnded(source.handle(), StopReason.PLAYBACK_ENDED);
+            }
+        }
+    }
+
     private void handleSetVolume(AudioCommand.SetVolumeCommand command) {
         var source = requireSource(command.handle());
         source.setVolumeInternal(command.volume());
@@ -638,8 +667,9 @@ public final class DefaultAudioEngine implements AudioEngine {
     private void handleSetLooping(AudioCommand.SetLoopingCommand command) {
         var source = requireSource(command.handle());
         source.setLoopingInternal(command.looping());
-        if (source.channel() != null) {
-            source.channel().setLooping(command.looping());
+        var channel = source.channel();
+        if (channel != null) {
+            applyLooping(channel, command.looping());
         }
     }
 
@@ -723,8 +753,18 @@ public final class DefaultAudioEngine implements AudioEngine {
         channel.setVelocity(source.velocity());
         channel.setAttenuation(source.attenuation());
         channel.setRolloff(source.rolloff());
-        channel.setLooping(source.looping());
+        applyLooping(channel, source.looping());
         channel.setRelative(false);
+    }
+
+    /**
+     * A streaming channel loops by re-feeding PCM, never by looping its buffer queue: a queued source that loops
+     * reports no processed buffers, so nothing could ever be recycled. Only static channels get the backend flag.
+     */
+    private static void applyLooping(BackendChannel channel, boolean looping) {
+        if (!(channel instanceof BackendStreamingChannel)) {
+            channel.setLooping(looping);
+        }
     }
 
     private void applyListenerToContext() {

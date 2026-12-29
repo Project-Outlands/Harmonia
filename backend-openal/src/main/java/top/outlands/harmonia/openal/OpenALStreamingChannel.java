@@ -113,13 +113,10 @@ public final class OpenALStreamingChannel implements BackendStreamingChannel {
     public void flush() {
         AL10.alSourceStop(source);
         AL10.alSourceRewind(source);
-        while (!queuedBuffers.isEmpty()) {
-            int buffer = AL10.alSourceUnqueueBuffers(source);
-            OpenALErrorChecker.checkAl("alSourceUnqueueBuffers");
-            queuedBuffers.removeFirst();
-            freeBuffers.addLast(buffer);
-        }
+        AL10.alSourcei(source, AL10.AL_BUFFER, 0);
         OpenALErrorChecker.checkAl("flush");
+        freeBuffers.addAll(queuedBuffers);
+        queuedBuffers.clear();
     }
 
     @Override
@@ -202,10 +199,13 @@ public final class OpenALStreamingChannel implements BackendStreamingChannel {
         this.rolloff = rolloff;
     }
 
+    /**
+     * Records the requested flag without touching OpenAL. A queued (streaming) source cannot loop in OpenAL: with
+     * AL_LOOPING set it reports no processed buffers and rejects alSourceUnqueueBuffers, so the queue would stall
+     * and never recycle a buffer. StreamSession loops decoded streams by re-feeding PCM instead.
+     */
     @Override
     public void setLooping(boolean looping) {
-        AL10.alSourcei(source, AL10.AL_LOOPING, looping ? AL10.AL_TRUE : AL10.AL_FALSE);
-        OpenALErrorChecker.checkAl("alSourcei(AL_LOOPING)");
         this.looping = looping;
     }
 
@@ -223,11 +223,15 @@ public final class OpenALStreamingChannel implements BackendStreamingChannel {
         }
         closed = true;
         try {
-            flush();
+            AL10.alSourceStop(source);
+            AL10.alSourcei(source, AL10.AL_BUFFER, 0);
             AL10.alDeleteSources(source);
-            int[] buffers = new int[freeBuffers.size()];
+            int[] buffers = new int[freeBuffers.size() + queuedBuffers.size()];
             int index = 0;
             for (int buffer : freeBuffers) {
+                buffers[index++] = buffer;
+            }
+            for (int buffer : queuedBuffers) {
                 buffers[index++] = buffer;
             }
             if (buffers.length > 0) {

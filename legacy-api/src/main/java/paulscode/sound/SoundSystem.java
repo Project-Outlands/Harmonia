@@ -686,7 +686,7 @@ public class SoundSystem {
                 source.attModel,
                 source.distOrRoll,
                 false,
-                StreamingPolicy.DROP_OLDEST
+                source.rawDataStream ? StreamingPolicy.DROP_OLDEST : StreamingPolicy.BLOCK
         );
     }
 

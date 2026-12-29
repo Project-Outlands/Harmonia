@@ -5,6 +5,7 @@ import net.minecraft.client.resources.IResourceManager;
 import net.minecraft.util.ResourceLocation;
 import top.outlands.harmonia.api.resource.AudioResourceKey;
 import top.outlands.harmonia.api.resource.AudioResourceResolver;
+import top.outlands.harmonia.minecraft.util.MinecraftReflection;
 
 import java.io.FilterInputStream;
 import java.io.IOException;
@@ -21,15 +22,50 @@ public final class MinecraftResourceResolver implements AudioResourceResolver {
     @Override
     public InputStream resolve(AudioResourceKey key) throws IOException {
         ResourceLocation location = new ResourceLocation(key.namespace(), key.path());
-        IResource resource = resourceManager.func_110536_a(location);
+        IResource resource = getResource(resourceManager, location);
         return new ResourceInputStream(resource);
+    }
+
+    private static IResource getResource(IResourceManager resourceManager, ResourceLocation location) throws IOException {
+        try {
+            return MinecraftReflection.invoke(
+                    resourceManager,
+                    IResourceManager.class,
+                    "func_110536_a",
+                    "getResource",
+                    new Class<?>[]{ResourceLocation.class},
+                    location
+            );
+        } catch (IllegalStateException e) {
+            if (e.getCause() instanceof IOException ioException) {
+                throw ioException;
+            }
+            throw e;
+        }
+    }
+
+    private static InputStream getInputStream(IResource resource) {
+        try {
+            return MinecraftReflection.invoke(
+                    resource,
+                    IResource.class,
+                    "func_110527_b",
+                    "getInputStream",
+                    new Class<?>[0]
+            );
+        } catch (IllegalStateException e) {
+            if (e.getCause() instanceof RuntimeException runtimeException) {
+                throw runtimeException;
+            }
+            throw e;
+        }
     }
 
     private static final class ResourceInputStream extends FilterInputStream {
         private final IResource resource;
 
         private ResourceInputStream(IResource resource) throws IOException {
-            super(resource.func_110527_b());
+            super(getInputStream(resource));
             this.resource = resource;
         }
 
