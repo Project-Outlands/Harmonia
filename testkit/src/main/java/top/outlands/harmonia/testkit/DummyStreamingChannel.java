@@ -92,6 +92,12 @@ public final class DummyStreamingChannel implements BackendStreamingChannel {
     }
 
     @Override
+    public long playedBytes() {
+        // Matches processedBuffers(): everything that was queued counts as played.
+        return totalBytesQueued;
+    }
+
+    @Override
     public boolean hasUnderrun() {
         return everPlayed && queuedBuffers == 0;
     }

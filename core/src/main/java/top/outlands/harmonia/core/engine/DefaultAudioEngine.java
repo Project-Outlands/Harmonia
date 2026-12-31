@@ -831,8 +831,6 @@ public final class DefaultAudioEngine implements AudioEngine {
         source.setLoopingInternal(command.looping());
         var session = streamSessionManager.get(command.handle());
         if (session != null) {
-            // A streaming channel loops by being fed again, so the session has to know before its feeder reaches
-            // the end of the file.
             session.setLooping(command.looping());
         }
         var channel = source.channel();

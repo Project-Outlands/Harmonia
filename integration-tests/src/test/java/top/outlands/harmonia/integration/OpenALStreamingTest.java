@@ -9,10 +9,14 @@ import top.outlands.harmonia.api.lifecycle.ContextGeneration;
 import top.outlands.harmonia.api.playback.PlaybackRequest;
 import top.outlands.harmonia.api.resource.AudioResourceKey;
 import top.outlands.harmonia.api.stream.StreamingPolicy;
+import top.outlands.harmonia.codec.ogg.StbVorbisDecoder;
+import top.outlands.harmonia.codec.wav.WavDecoder;
 import top.outlands.harmonia.openal.OpenALBackend;
+import top.outlands.harmonia.spi.codec.DecodedStream;
 import top.outlands.harmonia.testkit.AudioTestFixtures;
 import top.outlands.harmonia.testkit.SilencePcmStream;
 
+import java.io.ByteArrayInputStream;
 import java.nio.ByteOrder;
 import java.util.Map;
 
@@ -44,6 +48,66 @@ class OpenALStreamingTest {
         } finally {
             engine.close();
         }
+    }
+
+    /**
+     * The 0.1 s tone the review used: with the decoder reading a megabyte ahead, turning looping off used to let
+     * the later passes that were already buffered play for about 21 s.
+     */
+    @Test
+    void disablingLoopingStopsShortOggAtTheCurrentPass() throws Exception {
+        var ogg = new StbVorbisDecoder().decode(new ByteArrayInputStream(TestAudioResources.oggTone()));
+        checkLoopChange(ogg, true);
+    }
+
+    @Test
+    void disablingLoopingFinishesOnlyTheCurrentWavPass() throws Exception {
+        checkLoopChange(oneSecondWav(), true);
+    }
+
+    @Test
+    void enablingLoopingAfterDecoderEofKeepsWavPlaying() throws Exception {
+        checkLoopChange(oneSecondWav(), false);
+    }
+
+    private static DecodedStream oneSecondWav() throws Exception {
+        return new WavDecoder().decode(new ByteArrayInputStream(TestAudioResources.wavMono16(22_050, 22_050)));
+    }
+
+    /**
+     * Flips looping half way into a pass, with the default buffers and real playback speed: the pass that is
+     * playing has to be played to its end, and nothing of the pass after it. Turning looping on instead has to
+     * keep the stream going past the end of the pass, even though the decoder is already at the end of the file.
+     */
+    private static void checkLoopChange(DecodedStream stream, boolean initiallyLooping) throws Exception {
+        long passMillis = 1000L * stream.lengthFrames() / stream.format().sampleRate();
+        var engine = AudioTestFixtures.newEngine(new OpenALBackend());
+        try {
+            engine.initialize();
+            var source = engine.source(engine.play(PlaybackRequest.stream(stream, StreamingPolicy.BLOCK, initiallyLooping)));
+            pumpFor(engine, passMillis / 2);
+            assertEquals(PlaybackState.PLAYING, source.state());
+            if (!initiallyLooping) {
+                assertEquals(stream.lengthFrames(), stream.positionFrames(), "decoder must already be at EOF");
+            }
+            source.setLooping(!initiallyLooping);
+            pumpFor(engine, passMillis / 4);
+            assertEquals(PlaybackState.PLAYING, source.state(), "the pass that is playing must not be cut short");
+            pumpFor(engine, passMillis);
+            assertEquals(initiallyLooping ? PlaybackState.STOPPED : PlaybackState.PLAYING, source.state(),
+                    "playback must follow the pass that is playing, not the read-ahead");
+        } finally {
+            engine.close();
+        }
+    }
+
+    private static void pumpFor(AudioEngine engine, long millis) throws Exception {
+        long deadline = System.nanoTime() + millis * 1_000_000L;
+        do {
+            engine.update(System.nanoTime());
+            engine.executeOnAudioThread(() -> null);
+            Thread.sleep(5L);
+        } while (System.nanoTime() < deadline);
     }
 
     /**

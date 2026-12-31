@@ -1,22 +1,27 @@
 package top.outlands.harmonia.integration;
 
 import org.junit.jupiter.api.Test;
-import top.outlands.harmonia.api.audio.PlaybackState;
+import top.outlands.harmonia.api.audio.*;
 import top.outlands.harmonia.api.format.PcmFormat;
 import top.outlands.harmonia.api.lifecycle.AudioEngineEvent;
+import top.outlands.harmonia.api.lifecycle.ContextGeneration;
 import top.outlands.harmonia.api.lifecycle.StopReason;
 import top.outlands.harmonia.api.playback.PlaybackRequest;
 import top.outlands.harmonia.api.resource.AudioResourceKey;
 import top.outlands.harmonia.api.stream.StreamingPolicy;
 import top.outlands.harmonia.codec.wav.WavDecoder;
+import top.outlands.harmonia.spi.backend.*;
 import top.outlands.harmonia.spi.codec.DecodedStream;
 import top.outlands.harmonia.testkit.AudioTestFixtures;
 import top.outlands.harmonia.testkit.DummyAudioBackend;
 import top.outlands.harmonia.testkit.SilencePcmStream;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.ByteOrder;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -221,6 +226,120 @@ class StreamingPlaybackTest {
         }
     }
 
+    @Test
+    void turningLoopingOnAfterTheDecoderReachedEofKeepsStreaming() throws Exception {
+        var backend = new DummyAudioBackend();
+        var engine = AudioTestFixtures.newEngine(backend);
+        try {
+            engine.initialize();
+            var decoded = new WavDecoder().decode(new ByteArrayInputStream(TestAudioResources.wavMono16(4_096, 22_050)));
+            long onePass = decoded.lengthFrames() * decoded.format().bytesPerFrame();
+            var handle = engine.play(PlaybackRequest.stream(decoded, StreamingPolicy.BLOCK));
+            var source = engine.source(handle);
+
+            pumpOnce(engine);
+            for (int i = 0; i < 200 && decoded.positionFrames() < decoded.lengthFrames(); i++) {
+                Thread.sleep(5L);
+            }
+            assertEquals(decoded.lengthFrames(), decoded.positionFrames(), "the decoder must be at EOF");
+            source.setLooping(true);
+            for (int i = 0; i < 10; i++) {
+                pumpOnce(engine);
+            }
+
+            assertEquals(PlaybackState.PLAYING, source.state());
+            assertTrue(queuedBytes(backend) > 2 * onePass, "the stream must be fed past the end of its first pass");
+            engine.stop(handle);
+        } finally {
+            engine.close();
+        }
+    }
+
+    @Test
+    void turningLoopingOffQueuesNothingBeyondTheCurrentPass() throws Exception {
+        var backend = new DummyAudioBackend();
+        var engine = AudioTestFixtures.newEngine(backend);
+        try {
+            engine.initialize();
+            var decoded = new WavDecoder().decode(new ByteArrayInputStream(TestAudioResources.wavMono16(4_096, 22_050)));
+            long onePass = decoded.lengthFrames() * decoded.format().bytesPerFrame();
+            var handle = engine.play(PlaybackRequest.stream(decoded, StreamingPolicy.BLOCK, true));
+            var source = engine.source(handle);
+
+            for (int i = 0; i < 10; i++) {
+                pumpOnce(engine);
+            }
+            Thread.sleep(50L);
+            long queuedBefore = queuedBytes(backend);
+            source.setLooping(false);
+            pumpUntilStopped(engine, source);
+
+            assertTrue(queuedBytes(backend) - queuedBefore <= onePass,
+                    "nothing after the end of the pass that is playing may be queued");
+        } finally {
+            engine.close();
+        }
+    }
+
+    /**
+     * The read-ahead means the device is already holding later passes when looping is turned off, and a backend
+     * cannot drop queued buffers on its own. What it is given back must be the rest of the pass that is playing,
+     * starting exactly at the playhead.
+     */
+    @Test
+    void turningLoopingOffCutsTheDeviceQueueBackToTheEndOfThePass() throws Exception {
+        var backend = new SlowDeviceBackend();
+        var engine = AudioTestFixtures.newEngine(backend);
+        try {
+            engine.initialize();
+            byte[] wav = TestAudioResources.wavMono16(1_024, 22_050);
+            byte[] pcm = pcmOf(new WavDecoder().decode(new ByteArrayInputStream(wav)));
+            int onePass = pcm.length;
+            var handle = engine.play(PlaybackRequest.stream(
+                    new WavDecoder().decode(new ByteArrayInputStream(wav)), StreamingPolicy.BLOCK, true));
+            var source = engine.source(handle);
+
+            for (int i = 0; i < 16; i++) {
+                pumpOnce(engine);
+            }
+            SlowStreamingChannel channel = backend.channel;
+            assertEquals(SlowStreamingChannel.BUFFER_COUNT, channel.queuedBuffers(), "the device must be full");
+            long playhead = channel.headStart() + channel.playedBytes();
+            long passEnd = (playhead / onePass + 1) * onePass;
+            assertTrue(passEnd < channel.queuedEnd(), "the pass must end inside what the device holds");
+            int from = (int) (playhead % onePass);
+            int to = (int) (passEnd % onePass);
+            byte[] restOfPass = Arrays.copyOfRange(pcm, from, to == 0 ? onePass : to);
+
+            source.setLooping(false);
+            pumpOnce(engine);
+
+            assertArrayEquals(restOfPass, channel.queuedSinceFlush(),
+                    "the device must be given back only the rest of the pass that is playing");
+            pumpUntilStopped(engine, source);
+            assertArrayEquals(restOfPass, channel.queuedSinceFlush(), "nothing may be queued after the end of the pass");
+        } finally {
+            engine.close();
+        }
+    }
+
+    private static byte[] pcmOf(DecodedStream stream) throws IOException {
+        var output = new ByteArrayOutputStream();
+        byte[] chunk = new byte[4_096];
+        int read;
+        while ((read = stream.read(chunk, 0, chunk.length)) != -1) {
+            output.write(chunk, 0, read);
+        }
+        return output.toByteArray();
+    }
+
+    private static long queuedBytes(DummyAudioBackend backend) {
+        return backend.operations().stream()
+                .filter(op -> op.startsWith("queueStream:"))
+                .mapToLong(op -> Long.parseLong(op.substring(op.lastIndexOf(':') + 1)))
+                .sum();
+    }
+
     private static void pumpUntilStopped(
             top.outlands.harmonia.api.AudioEngine engine,
             top.outlands.harmonia.api.audio.AudioSource source
@@ -243,6 +362,207 @@ class StreamingPlaybackTest {
     private static void pumpOnce(top.outlands.harmonia.api.AudioEngine engine) throws Exception {
         engine.update(System.nanoTime());
         engine.executeOnAudioThread(() -> null);
+    }
+
+    private static final class SlowDeviceBackend implements AudioBackend {
+        private final AudioBackend delegate = new DummyAudioBackend();
+        private final SlowStreamingChannel channel = new SlowStreamingChannel();
+
+        @Override
+        public String name() {
+            return delegate.name();
+        }
+
+        @Override
+        public BackendDevice openDevice() throws Exception {
+            return delegate.openDevice();
+        }
+
+        @Override
+        public BackendContext createContext(BackendDevice device, ContextGeneration generation) throws Exception {
+            return delegate.createContext(device, generation);
+        }
+
+        @Override
+        public BackendBuffer createBuffer(BackendContext context, AudioBuffer buffer) throws Exception {
+            return delegate.createBuffer(context, buffer);
+        }
+
+        @Override
+        public BackendChannel createChannel(BackendContext context, BackendBuffer buffer, PlaybackRequest request)
+                throws Exception {
+            return delegate.createChannel(context, buffer, request);
+        }
+
+        @Override
+        public BackendStreamingChannel createStreamingChannel(
+                BackendContext context,
+                PcmFormat format,
+                PlaybackRequest request
+        ) {
+            return channel;
+        }
+    }
+
+    /**
+     * A streaming channel that behaves like a device playing at a fixed rate: it holds four buffers, finishes one
+     * every fifth update, and is half way into the oldest one in between.
+     */
+    private static final class SlowStreamingChannel implements BackendStreamingChannel {
+        private static final int BUFFER_SIZE = 1_024;
+        private static final int BUFFER_COUNT = 4;
+
+        private final ArrayDeque<byte[]> queued = new ArrayDeque<>();
+        private final List<byte[]> queuedSinceFlush = new ArrayList<>();
+        private int updates;
+        private long releasedBytes;
+        private boolean playing;
+        private boolean closed;
+
+        long headStart() {
+            return releasedBytes;
+        }
+
+        long queuedEnd() {
+            long end = releasedBytes;
+            for (byte[] chunk : queued) {
+                end += chunk.length;
+            }
+            return end;
+        }
+
+        byte[] queuedSinceFlush() {
+            var output = new ByteArrayOutputStream();
+            for (byte[] chunk : queuedSinceFlush) {
+                output.writeBytes(chunk);
+            }
+            return output.toByteArray();
+        }
+
+        @Override
+        public AudioChannelId id() {
+            return new AudioChannelId(1);
+        }
+
+        @Override
+        public int bufferSize() {
+            return BUFFER_SIZE;
+        }
+
+        @Override
+        public int bufferCount() {
+            return BUFFER_COUNT;
+        }
+
+        @Override
+        public int queuedBuffers() {
+            return queued.size();
+        }
+
+        @Override
+        public int queue(byte[] pcmData, int offset, int length) {
+            if (closed || queued.size() >= BUFFER_COUNT || length <= 0 || length > BUFFER_SIZE) {
+                return 0;
+            }
+            byte[] data = Arrays.copyOfRange(pcmData, offset, offset + length);
+            queued.addLast(data);
+            queuedSinceFlush.add(data);
+            return length;
+        }
+
+        @Override
+        public int processedBuffers() {
+            if (++updates % 5 != 0 || queued.isEmpty()) {
+                return 0;
+            }
+            releasedBytes += queued.pollFirst().length;
+            return 1;
+        }
+
+        @Override
+        public long playedBytes() {
+            byte[] head = queued.peekFirst();
+            if (head == null) {
+                return 0;
+            }
+            int into = head.length / 2;
+            return into - into % 2;
+        }
+
+        @Override
+        public boolean hasUnderrun() {
+            return false;
+        }
+
+        @Override
+        public void flush() {
+            queued.clear();
+            queuedSinceFlush.clear();
+            playing = false;
+        }
+
+        @Override
+        public void play() {
+            playing = true;
+        }
+
+        @Override
+        public void pause() {
+            playing = false;
+        }
+
+        @Override
+        public void stop() {
+            playing = false;
+        }
+
+        @Override
+        public void rewind() {
+            playing = false;
+        }
+
+        @Override
+        public boolean playing() {
+            return playing;
+        }
+
+        @Override
+        public void setVolume(float volume) {
+        }
+
+        @Override
+        public void setPitch(float pitch) {
+        }
+
+        @Override
+        public void setPosition(AudioPosition position) {
+        }
+
+        @Override
+        public void setVelocity(AudioVelocity velocity) {
+        }
+
+        @Override
+        public void setAttenuation(AttenuationModel attenuation) {
+        }
+
+        @Override
+        public void setRolloff(RolloffModel rolloff) {
+        }
+
+        @Override
+        public void setLooping(boolean looping) {
+        }
+
+        @Override
+        public void setRelative(boolean relative) {
+        }
+
+        @Override
+        public void close() {
+            closed = true;
+            queued.clear();
+        }
     }
 
     private static final class TrackingDecodedStream implements DecodedStream {

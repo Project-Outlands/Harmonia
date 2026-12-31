@@ -606,6 +606,9 @@ public class SoundSystem {
             case CommandObject.SET_POSITION -> {
                 if (command.stringArgs != null) setPosition(command.stringArgs[0], command.floatArgs[0], command.floatArgs[1], command.floatArgs[2]);
             }
+            case CommandObject.SET_PRIORITY -> {
+                if (command.stringArgs != null) setPriority(command.stringArgs[0], command.boolArgs[0]);
+            }
             case CommandObject.SET_LOOPING -> {
                 if (command.stringArgs != null) setLooping(command.stringArgs[0], command.boolArgs[0]);
             }

@@ -2,6 +2,8 @@ package paulscode.sound;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import top.outlands.harmonia.api.AudioEngineState;
 import top.outlands.harmonia.api.audio.AudioPosition;
 import top.outlands.harmonia.api.playback.PlaybackHandle;
@@ -563,8 +565,9 @@ class LegacyApiCompatibilityTest {
         }
     }
 
-    @Test
-    void priorityCanBeChangedWhilePlaying() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void priorityCanBeChangedWhilePlaying(boolean viaCommand) throws Exception {
         var backend = new DummyAudioBackend();
         var engine = AudioTestFixtures.newEngine(backend, key -> new ByteArrayInputStream(new byte[0]), 64, 1, 1);
         var bridge = new DefaultLegacyAudioBridge(engine);
@@ -578,7 +581,11 @@ class LegacyApiCompatibilityTest {
                     0.0F, 0.0F, 0.0F, SoundSystemConfig.ATTENUATION_NONE, 0.03F);
             system.play("first");
 
-            system.setPriority("first", true);
+            if (viaCommand) {
+                assertTrue(system.CommandQueue(new CommandObject(CommandObject.SET_PRIORITY, "first", true)));
+            } else {
+                system.setPriority("first", true);
+            }
             engine.executeOnAudioThread(() -> null);
             system.newSource(false, "second", wav.toUri().toURL(), "runtime-priority.wav", true,
                     0.0F, 0.0F, 0.0F, SoundSystemConfig.ATTENUATION_NONE, 0.03F);
@@ -586,7 +593,11 @@ class LegacyApiCompatibilityTest {
             assertTrue(system.playing("first"), "a source whose priority was raised must keep its channel");
             assertFalse(system.playing("second"));
 
-            system.setPriority("first", false);
+            if (viaCommand) {
+                assertTrue(system.CommandQueue(new CommandObject(CommandObject.SET_PRIORITY, "first", false)));
+            } else {
+                system.setPriority("first", false);
+            }
             engine.executeOnAudioThread(() -> null);
             system.play("second");
             assertFalse(system.playing("first"), "a source whose priority was lowered can be replaced");

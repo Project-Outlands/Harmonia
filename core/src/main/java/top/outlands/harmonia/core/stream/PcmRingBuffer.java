@@ -11,6 +11,7 @@ public final class PcmRingBuffer {
     private int readPosition;
     private int writePosition;
     private int size;
+    private long droppedBytes;
     private boolean closed;
 
     public PcmRingBuffer(PcmFormat format, int capacityBytes) {
@@ -106,6 +107,11 @@ public final class PcmRingBuffer {
         return closed;
     }
 
+    /** How much audio {@link StreamingPolicy#DROP_OLDEST} has thrown away since this buffer was created. */
+    public synchronized long droppedBytes() {
+        return droppedBytes;
+    }
+
     private void validateWrite(byte[] data, int offset, int length) {
         if (data == null) {
             throw new NullPointerException("data");
@@ -135,5 +141,6 @@ public final class PcmRingBuffer {
         }
         readPosition = (readPosition + toDrop) % buffer.length;
         size -= toDrop;
+        droppedBytes += toDrop;
     }
 }

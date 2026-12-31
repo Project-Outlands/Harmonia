@@ -1,6 +1,7 @@
 package top.outlands.harmonia.openal;
 
 import org.lwjgl.openal.AL10;
+import org.lwjgl.openal.AL11;
 import top.outlands.harmonia.api.audio.*;
 import top.outlands.harmonia.api.format.PcmFormat;
 import top.outlands.harmonia.spi.backend.BackendStreamingChannel;
@@ -109,6 +110,17 @@ public final class OpenALStreamingChannel implements BackendStreamingChannel, Op
             processed++;
         }
         return processed;
+    }
+
+    @Override
+    public long playedBytes() {
+        int offset = AL10.alGetSourcei(source, AL11.AL_BYTE_OFFSET);
+        if (AL10.alGetError() != AL10.AL_NO_ERROR) {
+            // A device that does not report its position. The error is cleared here so that it is not mistaken
+            // for a failed queue or playback call later on.
+            return 0;
+        }
+        return Math.max(0, offset);
     }
 
     @Override
