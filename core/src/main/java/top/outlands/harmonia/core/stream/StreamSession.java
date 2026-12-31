@@ -175,7 +175,8 @@ public final class StreamSession {
      * audio thread has not asked for: with looping off it stops at the end of a pass and waits there, so the
      * stream ends once that pass has been played and can still be looped if looping is turned back on first.
      * Turning looping off while later passes are already buffered queues nothing beyond the end of the pass
-     * that is playing, and cuts back what the device already holds.
+     * that is playing, and cuts back what the device already holds. A pass that ends beyond what the device
+     * holds is fed from the read-ahead up to its end.
      */
     public void setLooping(boolean looping) {
         if (this.looping == looping) {
@@ -194,28 +195,30 @@ public final class StreamSession {
         if (closed || ended || inputFinished || limit >= 0) {
             return;
         }
+        if (ringBuffer.droppedBytes() != 0) {
+            // Dropped audio is not part of the position the pass ends are counted in, so the end of the pass
+            // cannot be located, and the feeder keeps no pass ends for it. End with what the device holds
+            // instead of playing on through the read-ahead.
+            limit = queuedTotal;
+            feederHeld = true;
+            return;
+        }
         long playhead = playhead();
         Long passEnd = nextPassEndAfter(playhead);
         if (passEnd == null) {
             // The feeder is still inside the pass that is playing: it stops at the end of that pass by itself.
             return;
         }
-        if (ringBuffer.droppedBytes() != 0) {
-            // Dropped audio is not part of the position the pass ends are counted in, so the end of the pass
-            // cannot be located. End with what the device holds instead of playing on through the read-ahead.
-            limit = queuedTotal;
-            feederHeld = true;
-            return;
-        }
         limit = passEnd;
         feederHeld = true;
         if (passEnd < queuedTotal) {
             splice(playhead, passEnd);
+            if (queuedTotal < limit) {
+                // The device would not take the rest of the pass back.
+                limit = queuedTotal;
+            }
         }
-        if (queuedTotal < limit) {
-            // The device would not take the rest of the pass back.
-            limit = queuedTotal;
-        }
+        // Otherwise the rest of the pass is still in the ring, and pump() queues it up to the limit.
     }
 
     public int feed(byte[] data, int offset, int length) {
@@ -322,6 +325,16 @@ public final class StreamSession {
         }
     }
 
+    /**
+     * How many pass ends are being tracked. Package-private: the tests in this package assert that a feeder
+     * which keeps looping cannot make this grow without bound.
+     */
+    int trackedPassEnds() {
+        synchronized (ringBuffer) {
+            return passEnds.size();
+        }
+    }
+
     private Long nextPassEndAfter(long playhead) {
         synchronized (ringBuffer) {
             for (Long passEnd : passEnds) {
@@ -404,7 +417,16 @@ public final class StreamSession {
                             finishInput();
                             break;
                         }
-                        passEnds.addLast(writtenTotal);
+                        if (ringBuffer.droppedBytes() == 0) {
+                            passEnds.addLast(writtenTotal);
+                        } else {
+                            // The ring threw audio away, so the positions the feeder counts no longer line up
+                            // with the audio the audio thread will play; setLooping(false) checks for that itself
+                            // and falls back to what the device holds. Records of passes that were dropped are of
+                            // no use to anyone, and a feeder that goes on looping while playback stands still
+                            // would pile them up without bound.
+                            passEnds.clear();
+                        }
                         atPassEnd = true;
                         while (generation == seekGeneration && !closed && !inputFinished && !looping) {
                             ringBuffer.wait();

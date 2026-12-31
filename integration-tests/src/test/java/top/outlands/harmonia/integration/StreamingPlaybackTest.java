@@ -323,6 +323,44 @@ class StreamingPlaybackTest {
         }
     }
 
+    /**
+     * A pass that is longer than what the device can hold. By the time looping is turned off the feeder has read
+     * the whole pass, but the device queue is still at its beginning, so the rest of the pass has to keep coming
+     * from the read-ahead: stopping at the end of the device queue would cut the pass short.
+     */
+    @Test
+    void turningLoopingOffFeedsTheRestOfALongPassFromTheReadAhead() throws Exception {
+        var backend = new SlowDeviceBackend();
+        var engine = AudioTestFixtures.newEngine(backend);
+        try {
+            engine.initialize();
+            byte[] wav = TestAudioResources.wavMono16(8_192, 22_050);
+            byte[] pcm = pcmOf(new WavDecoder().decode(new ByteArrayInputStream(wav)));
+            var decoded = new TrackingDecodedStream(new WavDecoder().decode(new ByteArrayInputStream(wav)));
+            var handle = engine.play(PlaybackRequest.stream(decoded, StreamingPolicy.BLOCK, true));
+            var source = engine.source(handle);
+
+            for (int i = 0; i < 16; i++) {
+                pumpOnce(engine);
+            }
+            SlowStreamingChannel channel = backend.channel;
+            assertTrue(channel.queuedEnd() < pcm.length, "the device must not hold the whole pass yet");
+            for (int i = 0; i < 200 && decoded.restarts.get() == 0; i++) {
+                Thread.sleep(5L);
+            }
+            assertTrue(decoded.restarts.get() > 0, "the feeder must have read the first pass to its end");
+
+            source.setLooping(false);
+            pumpOnce(engine);
+            pumpUntilStopped(engine, source);
+
+            assertArrayEquals(pcm, channel.queuedSinceFlush(),
+                    "the whole pass must reach the device, and nothing after it");
+        } finally {
+            engine.close();
+        }
+    }
+
     private static byte[] pcmOf(DecodedStream stream) throws IOException {
         var output = new ByteArrayOutputStream();
         byte[] chunk = new byte[4_096];
@@ -568,6 +606,7 @@ class StreamingPlaybackTest {
     private static final class TrackingDecodedStream implements DecodedStream {
         private final DecodedStream delegate;
         private final AtomicInteger closes = new AtomicInteger();
+        private final AtomicInteger restarts = new AtomicInteger();
 
         private TrackingDecodedStream(DecodedStream delegate) {
             this.delegate = delegate;
@@ -595,6 +634,9 @@ class StreamingPlaybackTest {
 
         @Override
         public void seekFrames(long frameIndex) throws IOException {
+            if (frameIndex == 0) {
+                restarts.incrementAndGet();
+            }
             delegate.seekFrames(frameIndex);
         }
 
