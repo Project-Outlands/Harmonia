@@ -14,9 +14,18 @@ import top.outlands.harmonia.testkit.AudioTestFixtures;
 import top.outlands.harmonia.testkit.DummyAudioBackend;
 
 import javax.sound.sampled.AudioFormat;
+import java.io.ByteArrayInputStream;
+import java.io.FilterInputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.net.URL;
+import java.net.URLConnection;
+import java.net.URLStreamHandler;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -320,6 +329,125 @@ class LegacyApiCompatibilityTest {
     }
 
     @Test
+    void turningLoopingOffWhilePlayingEndsTheStream() throws Exception {
+        var backend = new DummyAudioBackend();
+        var engine = AudioTestFixtures.newEngine(backend);
+        var bridge = new DefaultLegacyAudioBridge(engine);
+        var system = new SoundSystem(bridge);
+        byte[] ogg = oggBytes();
+        Path file = tempDir.resolve("once.ogg");
+        Files.write(file, ogg);
+        try {
+            system.initialize();
+            system.newStreamingSource(false, "once", file.toUri().toURL(), "once.ogg", true,
+                    0.0F, 0.0F, 0.0F, SoundSystemConfig.ATTENUATION_NONE, 0.03F);
+            system.play("once");
+
+            long onePass = decodedLength(ogg);
+            for (int i = 0; i < 400 && queuedBytes(backend) <= onePass; i++) {
+                engine.update(System.nanoTime());
+                engine.executeOnAudioThread(() -> null);
+                Thread.sleep(5L);
+            }
+            assertTrue(queuedBytes(backend) > onePass, "the stream must be looping before looping is turned off");
+
+            system.setLooping("once", false);
+
+            for (int i = 0; i < 400 && system.playing("once"); i++) {
+                engine.update(System.nanoTime());
+                engine.executeOnAudioThread(() -> null);
+                Thread.sleep(5L);
+            }
+            assertFalse(system.playing("once"), "a stream whose looping was turned off must end after the current pass");
+        } finally {
+            system.cleanup();
+        }
+    }
+
+    @Test
+    void streamingClosesTheResourceStreamOnceTheDecoderHasReadIt() throws Exception {
+        var backend = new DummyAudioBackend();
+        var engine = AudioTestFixtures.newEngine(backend);
+        var bridge = new DefaultLegacyAudioBridge(engine);
+        var system = new SoundSystem(bridge);
+        var resource = new CountingResource(oggBytes(), false);
+        try {
+            system.initialize();
+            system.newStreamingSource(false, "stopped", resource.url(), "stopped.ogg", true,
+                    0.0F, 0.0F, 0.0F, SoundSystemConfig.ATTENUATION_NONE, 0.03F);
+            system.play("stopped");
+            system.newStreamingSource(false, "ended", resource.url(), "ended.ogg", false,
+                    0.0F, 0.0F, 0.0F, SoundSystemConfig.ATTENUATION_NONE, 0.03F);
+            system.play("ended");
+
+            assertEquals(2, resource.opened());
+            assertEquals(2, resource.closed(), "the resource stream is closed as soon as the decoder has read it");
+
+            system.stop("stopped");
+            for (int i = 0; i < 400 && system.playing("ended"); i++) {
+                engine.update(System.nanoTime());
+                engine.executeOnAudioThread(() -> null);
+                Thread.sleep(5L);
+            }
+            assertFalse(system.playing("ended"), "a stream that does not loop must end on its own");
+            system.cleanup();
+
+            assertEquals(2, resource.opened());
+            assertEquals(2, resource.closed(), "each resource stream is closed exactly once");
+            assertEquals(AudioEngineState.CLOSED, engine.state());
+            assertNull(LegacyBridges.getInstalled());
+            assertNoThread("paulscode-compatibility-ticker");
+            assertNoThread("harmonia-audio-thread");
+        } finally {
+            system.cleanup();
+        }
+    }
+
+    @Test
+    void streamingClosesTheResourceStreamWhenReadingItFails() throws Exception {
+        var backend = new DummyAudioBackend();
+        var engine = AudioTestFixtures.newEngine(backend);
+        var bridge = new DefaultLegacyAudioBridge(engine);
+        var system = new SoundSystem(bridge);
+        var resource = new CountingResource(new byte[0], true);
+        try {
+            system.initialize();
+            system.newStreamingSource(false, "broken", resource.url(), "broken.ogg", false,
+                    0.0F, 0.0F, 0.0F, SoundSystemConfig.ATTENUATION_NONE, 0.03F);
+            system.play("broken");
+
+            assertNull(system.soundLibrary.getSource("broken").playbackHandle(),
+                    "a stream that cannot be read must not start");
+            assertEquals(1, resource.opened());
+            assertEquals(1, resource.closed(), "the resource stream is closed when the decoder fails");
+            assertEquals(AudioEngineState.RUNNING, engine.state());
+        } finally {
+            system.cleanup();
+        }
+    }
+
+    @Test
+    void streamingClosesTheResourceStreamBeforeFallingBackToALegacyCodec() throws Exception {
+        var backend = new DummyAudioBackend();
+        var engine = AudioTestFixtures.newEngine(backend);
+        var bridge = new DefaultLegacyAudioBridge(engine);
+        var system = new SoundSystem(bridge);
+        var resource = new CountingResource("this is not an Ogg Vorbis stream".getBytes(), false);
+        try {
+            system.initialize();
+            system.newStreamingSource(false, "garbage", resource.url(), "garbage.ogg", false,
+                    0.0F, 0.0F, 0.0F, SoundSystemConfig.ATTENUATION_NONE, 0.03F);
+            system.play("garbage");
+
+            assertNull(system.soundLibrary.getSource("garbage").playbackHandle());
+            assertEquals(2, resource.opened(), "the built-in decoder and the Paulscode fallback each open the resource");
+            assertEquals(2, resource.closed(), "both attempts close the stream they opened");
+        } finally {
+            system.cleanup();
+        }
+    }
+
+    @Test
     void legacyCodecStreamCanSeekBackToTheStart() throws Exception {
         SoundSystemConfig.setCodec("cnt", CountingCodec.class);
         URL url = tempDir.resolve("data.cnt").toUri().toURL();
@@ -378,6 +506,24 @@ class LegacyApiCompatibilityTest {
     }
 
     @Test
+    void onlyTheInstalledBridgeIsCleared() {
+        var first = new DefaultLegacyAudioBridge(AudioTestFixtures.newEngine(new DummyAudioBackend()));
+        var second = new DefaultLegacyAudioBridge(AudioTestFixtures.newEngine(new DummyAudioBackend()));
+        try {
+            LegacyBridges.install(first);
+
+            assertFalse(LegacyBridges.clearIfInstalled(second), "a bridge that is not installed must be left alone");
+            assertSame(first, LegacyBridges.getInstalled());
+            assertTrue(LegacyBridges.clearIfInstalled(first));
+            assertNull(LegacyBridges.getInstalled());
+        } finally {
+            LegacyBridges.clear();
+            first.close();
+            second.close();
+        }
+    }
+
+    @Test
     void audioEngineIsNotHandedOutAfterCleanup() {
         var backend = new DummyAudioBackend();
         var engine = AudioTestFixtures.newEngine(backend);
@@ -415,6 +561,170 @@ class LegacyApiCompatibilityTest {
             system.cleanup();
             SoundSystemConfig.setNumberNormalChannels(previous);
         }
+    }
+
+    @Test
+    void priorityCanBeChangedWhilePlaying() throws Exception {
+        var backend = new DummyAudioBackend();
+        var engine = AudioTestFixtures.newEngine(backend, key -> new ByteArrayInputStream(new byte[0]), 64, 1, 1);
+        var bridge = new DefaultLegacyAudioBridge(engine);
+        var system = new SoundSystem(bridge);
+        Path wav = tempDir.resolve("runtime-priority.wav");
+        Files.write(wav, wavBytes());
+        try {
+            system.initialize();
+            // Looping, so that neither source ends on its own before the assertions.
+            system.newSource(false, "first", wav.toUri().toURL(), "runtime-priority.wav", true,
+                    0.0F, 0.0F, 0.0F, SoundSystemConfig.ATTENUATION_NONE, 0.03F);
+            system.play("first");
+
+            system.setPriority("first", true);
+            engine.executeOnAudioThread(() -> null);
+            system.newSource(false, "second", wav.toUri().toURL(), "runtime-priority.wav", true,
+                    0.0F, 0.0F, 0.0F, SoundSystemConfig.ATTENUATION_NONE, 0.03F);
+            system.play("second");
+            assertTrue(system.playing("first"), "a source whose priority was raised must keep its channel");
+            assertFalse(system.playing("second"));
+
+            system.setPriority("first", false);
+            engine.executeOnAudioThread(() -> null);
+            system.play("second");
+            assertFalse(system.playing("first"), "a source whose priority was lowered can be replaced");
+            assertTrue(system.playing("second"));
+        } finally {
+            system.cleanup();
+        }
+    }
+
+    @Test
+    void aPriorityChangeOnTheSourceReachesTheEngine() throws Exception {
+        var backend = new DummyAudioBackend();
+        var engine = AudioTestFixtures.newEngine(backend, key -> new ByteArrayInputStream(new byte[0]), 64, 1, 1);
+        var bridge = new DefaultLegacyAudioBridge(engine);
+        var system = new SoundSystem(bridge);
+        Path wav = tempDir.resolve("source-priority.wav");
+        Files.write(wav, wavBytes());
+        try {
+            system.initialize();
+            // Looping, so that neither source ends on its own before the assertions.
+            system.newSource(false, "first", wav.toUri().toURL(), "source-priority.wav", true,
+                    0.0F, 0.0F, 0.0F, SoundSystemConfig.ATTENUATION_NONE, 0.03F);
+            system.play("first");
+            Source first = system.soundLibrary.getSource("first");
+
+            // The Source setter, the way a mod that holds on to the source would raise it.
+            first.setPriority(true);
+            engine.executeOnAudioThread(() -> null);
+            system.newSource(false, "second", wav.toUri().toURL(), "source-priority.wav", true,
+                    0.0F, 0.0F, 0.0F, SoundSystemConfig.ATTENUATION_NONE, 0.03F);
+            system.play("second");
+            assertTrue(system.playing("first"), "a source whose priority was raised must keep its channel");
+            assertFalse(system.playing("second"));
+
+            // The public field, which only the compatibility ticker notices.
+            first.priority = false;
+            waitForSync();
+            system.play("second");
+            assertFalse(system.playing("first"), "a source whose priority was lowered can be replaced");
+            assertTrue(system.playing("second"));
+        } finally {
+            system.cleanup();
+        }
+    }
+
+    @Test
+    void aSourceWhoseChannelWasTakenCanBePlayedAgain() throws Exception {
+        var backend = new DummyAudioBackend();
+        var engine = AudioTestFixtures.newEngine(backend, key -> new ByteArrayInputStream(new byte[0]), 64, 1, 1);
+        var bridge = new DefaultLegacyAudioBridge(engine);
+        var system = new SoundSystem(bridge);
+        Path wav = tempDir.resolve("reclaim.wav");
+        Files.write(wav, wavBytes());
+        try {
+            system.initialize();
+            // Looping, so that neither source ends on its own before the assertions.
+            system.newSource(false, "first", wav.toUri().toURL(), "reclaim.wav", true,
+                    0.0F, 0.0F, 0.0F, SoundSystemConfig.ATTENUATION_NONE, 0.03F);
+            system.play("first");
+            Source first = system.soundLibrary.getSource("first");
+            PlaybackHandle taken = first.playbackHandle();
+            system.newSource(false, "second", wav.toUri().toURL(), "reclaim.wav", true,
+                    0.0F, 0.0F, 0.0F, SoundSystemConfig.ATTENUATION_NONE, 0.03F);
+            system.play("second");
+            assertFalse(system.playing("first"), "only one normal channel is configured");
+
+            system.stop("second");
+            system.play("first");
+
+            assertTrue(system.playing("first"), "a source whose channel was taken must play again once one is free");
+            assertNotNull(first.playbackHandle());
+            assertNotEquals(taken, first.playbackHandle());
+        } finally {
+            system.cleanup();
+        }
+    }
+
+    @Test
+    void aPrioritySourceIsNotReplacedByAnOrdinaryOne() throws Exception {
+        var backend = new DummyAudioBackend();
+        var engine = AudioTestFixtures.newEngine(backend, key -> new ByteArrayInputStream(new byte[0]), 64, 1, 1);
+        var bridge = new DefaultLegacyAudioBridge(engine);
+        var system = new SoundSystem(bridge);
+        Path wav = tempDir.resolve("priority.wav");
+        Files.write(wav, wavBytes());
+        try {
+            system.initialize();
+            // Looping, so that neither source ends on its own before the assertions.
+            system.newSource(true, "kept", wav.toUri().toURL(), "priority.wav", true,
+                    0.0F, 0.0F, 0.0F, SoundSystemConfig.ATTENUATION_NONE, 0.03F);
+            system.play("kept");
+            system.newSource(false, "newcomer", wav.toUri().toURL(), "priority.wav", true,
+                    0.0F, 0.0F, 0.0F, SoundSystemConfig.ATTENUATION_NONE, 0.03F);
+            system.play("newcomer");
+
+            assertTrue(system.playing("kept"), "a source that asked for priority must keep its channel");
+            assertFalse(system.playing("newcomer"), "only one normal channel is configured");
+        } finally {
+            system.cleanup();
+        }
+    }
+
+    @Test
+    void aPriorityRawStreamIsNotReplaced() throws Exception {
+        var backend = new DummyAudioBackend();
+        var engine = AudioTestFixtures.newEngine(backend, key -> new ByteArrayInputStream(new byte[0]), 64, 1, 1);
+        var bridge = new DefaultLegacyAudioBridge(engine);
+        var system = new SoundSystem(bridge);
+        Path wav = tempDir.resolve("raw-priority.wav");
+        Files.write(wav, wavBytes());
+        try {
+            system.initialize();
+            AudioFormat format = new AudioFormat(44_100, 16, 1, true, false);
+            // Out of earshot: without a priority it is the first thing a new stream would replace.
+            system.rawDataStream(format, true, "raw", 100.0F, 0.0F, 0.0F,
+                    SoundSystemConfig.ATTENUATION_LINEAR, 4.0F);
+            system.newSource(false, "effect", wav.toUri().toURL(), "raw-priority.wav", true,
+                    0.0F, 0.0F, 0.0F, SoundSystemConfig.ATTENUATION_NONE, 0.03F);
+            system.play("effect");
+            system.newStreamingSource(false, "music", wav.toUri().toURL(), "raw-priority.wav", true,
+                    0.0F, 0.0F, 0.0F, SoundSystemConfig.ATTENUATION_NONE, 0.03F);
+            system.play("music");
+
+            assertTrue(system.playing("raw"), "a raw stream that asked for priority must keep its channel");
+            assertTrue(system.playing("effect"));
+            assertFalse(system.playing("music"), "the streaming pool is full and the static pool is in use");
+        } finally {
+            system.cleanup();
+        }
+    }
+
+    @Test
+    void playbackOptionsWithoutAPriorityStillLink() {
+        var options = new LegacyPlaybackOptions(
+                true, 1.0F, 1.0F, 0.0F, 0.0F, 0.0F, SoundSystemConfig.ATTENUATION_NONE, 0.03F,
+                false, StreamingPolicy.BLOCK);
+
+        assertFalse(options.priority());
     }
 
     @Test
@@ -545,6 +855,65 @@ class LegacyApiCompatibilityTest {
             Thread.sleep(10L);
         }
         fail("Thread still running: " + name);
+    }
+
+    /** A resource that hands out a fresh stream per open and records how often each of them was closed. */
+    private static final class CountingResource {
+        private final byte[] content;
+        private final boolean failOnRead;
+        private final List<AtomicInteger> closes = new CopyOnWriteArrayList<>();
+
+        private CountingResource(byte[] content, boolean failOnRead) {
+            this.content = content;
+            this.failOnRead = failOnRead;
+        }
+
+        private URL url() throws IOException {
+            return new URL("x", "localhost", 0, "/audio.ogg", new URLStreamHandler() {
+                @Override
+                protected URLConnection openConnection(URL url) {
+                    return new URLConnection(url) {
+                        @Override
+                        public void connect() {
+                        }
+
+                        @Override
+                        public InputStream getInputStream() {
+                            var counter = new AtomicInteger();
+                            closes.add(counter);
+                            InputStream source = failOnRead
+                                    ? new InputStream() {
+                                        @Override
+                                        public int read() throws IOException {
+                                            throw new IOException("simulated read failure");
+                                        }
+
+                                        @Override
+                                        public int read(byte[] target, int offset, int length) throws IOException {
+                                            throw new IOException("simulated read failure");
+                                        }
+                                    }
+                                    : new ByteArrayInputStream(content);
+                            return new FilterInputStream(source) {
+                                @Override
+                                public void close() throws IOException {
+                                    counter.incrementAndGet();
+                                    super.close();
+                                }
+                            };
+                        }
+                    };
+                }
+            });
+        }
+
+        private int opened() {
+            return closes.size();
+        }
+
+        private int closed() {
+            return closes.stream().mapToInt(AtomicInteger::get).sum();
+        }
     }
 
     /** A backend whose device cannot be opened, the way a missing or busy sound device fails at startup. */

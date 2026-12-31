@@ -28,9 +28,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The engine keeps static and streaming sources in separate pools, the way Paulscode and current vanilla do. What
- * happens when a pool is full is the interesting part: an audible stream is never replaced, a static source that
- * cannot be heard goes first, and a source that asked for priority is left alone.
+ * The engine keeps static and streaming sources in separate pools, the way Paulscode and current vanilla do, and
+ * the two together never exceed their limits. What happens when a pool is full is the interesting part: an audible
+ * stream is never replaced, a static source that cannot be heard goes first, and a source that asked for priority
+ * is left alone.
  */
 class ChannelLimitTest {
     private static final PcmFormat FORMAT = new PcmFormat(44_100, 1, 16, ByteOrder.LITTLE_ENDIAN, true);
@@ -113,15 +114,64 @@ class ChannelLimitTest {
             var secondStream = engine.play(streamSound(ORIGIN, AttenuationModel.NONE, RolloffModel.DEFAULT, 0.0F));
             assertEquals(PlaybackState.PLAYING, engine.source(secondStream).state());
 
+            // Two static slots, one of them borrowed by the second stream: the effects share what is left.
             var firstEffect = engine.play(staticSound(ORIGIN, AttenuationModel.NONE, RolloffModel.DEFAULT, 0.0F));
             var secondEffect = engine.play(staticSound(ORIGIN, AttenuationModel.NONE, RolloffModel.DEFAULT, 0.0F));
             var thirdEffect = engine.play(staticSound(ORIGIN, AttenuationModel.NONE, RolloffModel.DEFAULT, 0.0F));
 
             assertTrue(events.contains(new AudioEngineEvent.PlaybackStoppedEvent(firstEffect, StopReason.CHANNEL_LIMIT)));
+            assertTrue(events.contains(new AudioEngineEvent.PlaybackStoppedEvent(secondEffect, StopReason.CHANNEL_LIMIT)));
             assertEquals(PlaybackState.PLAYING, engine.source(music).state());
             assertEquals(PlaybackState.PLAYING, engine.source(secondStream).state());
-            assertEquals(PlaybackState.PLAYING, engine.source(secondEffect).state());
             assertEquals(PlaybackState.PLAYING, engine.source(thirdEffect).state());
+            assertEquals(3, engine.snapshot().activeSources());
+        } finally {
+            engine.close();
+        }
+    }
+
+    @Test
+    void aStreamBorrowingAStaticSlotLeavesNoRoomForAStaticSource() throws Exception {
+        var backend = new DummyAudioBackend();
+        var engine = AudioTestFixtures.newEngine(backend, key -> new ByteArrayInputStream(new byte[0]), 64, 1, 1);
+        var events = new CopyOnWriteArrayList<AudioEngineEvent>();
+        engine.addListener(events::add);
+        try {
+            engine.initialize();
+            var music = engine.play(streamSound(ORIGIN, AttenuationModel.NONE, RolloffModel.DEFAULT, 0.0F));
+            var secondStream = engine.play(streamSound(ORIGIN, AttenuationModel.NONE, RolloffModel.DEFAULT, 0.0F));
+            var newcomer = engine.play(staticSound(ORIGIN, AttenuationModel.NONE, RolloffModel.DEFAULT, 0.0F));
+
+            // One static and one streaming channel: the second stream holds the static slot, and both streams can
+            // be heard, so the static source is refused rather than taking a channel away from either of them.
+            assertTrue(events.contains(new AudioEngineEvent.PlaybackStoppedEvent(newcomer, StopReason.CHANNEL_LIMIT)));
+            assertEquals(PlaybackState.PLAYING, engine.source(music).state());
+            assertEquals(PlaybackState.PLAYING, engine.source(secondStream).state());
+            assertThrows(AudioException.class, () -> engine.source(newcomer));
+            assertEquals(2, engine.snapshot().activeSources());
+        } finally {
+            engine.close();
+        }
+    }
+
+    @Test
+    void anInaudibleStreamGivesABorrowedStaticSlotBack() throws Exception {
+        var backend = new DummyAudioBackend();
+        var engine = AudioTestFixtures.newEngine(backend, key -> new ByteArrayInputStream(new byte[0]), 64, 1, 1);
+        var events = new CopyOnWriteArrayList<AudioEngineEvent>();
+        engine.addListener(events::add);
+        try {
+            engine.initialize();
+            var music = engine.play(streamSound(ORIGIN, AttenuationModel.NONE, RolloffModel.DEFAULT, 0.0F));
+            var distantRecord = engine.play(streamSound(FAR_AWAY, AttenuationModel.LINEAR, new RolloffModel(4.0F), 0.0F));
+            var effect = engine.play(staticSound(ORIGIN, AttenuationModel.NONE, RolloffModel.DEFAULT, 0.0F));
+
+            // The record borrowed the only static slot and cannot be heard from here, so the effect gets it.
+            assertTrue(events.contains(new AudioEngineEvent.PlaybackStoppedEvent(distantRecord, StopReason.CHANNEL_LIMIT)));
+            assertEquals(PlaybackState.PLAYING, engine.source(music).state());
+            assertEquals(PlaybackState.PLAYING, engine.source(effect).state());
+            assertThrows(AudioException.class, () -> engine.source(distantRecord));
+            assertEquals(2, engine.snapshot().activeSources());
         } finally {
             engine.close();
         }
@@ -141,6 +191,38 @@ class ChannelLimitTest {
             assertTrue(events.contains(new AudioEngineEvent.PlaybackStoppedEvent(newcomer, StopReason.CHANNEL_LIMIT)));
             assertEquals(PlaybackState.PLAYING, engine.source(kept).state());
             assertThrows(AudioException.class, () -> engine.source(newcomer));
+        } finally {
+            engine.close();
+        }
+    }
+
+    @Test
+    void priorityCanBeChangedWhilePlaying() throws Exception {
+        var backend = new DummyAudioBackend();
+        var engine = AudioTestFixtures.newEngine(backend, key -> new ByteArrayInputStream(new byte[0]), 64, 1, 1);
+        var events = new CopyOnWriteArrayList<AudioEngineEvent>();
+        engine.addListener(events::add);
+        try {
+            engine.initialize();
+            var kept = engine.play(staticSound(ORIGIN, AttenuationModel.NONE, RolloffModel.DEFAULT, 0.0F));
+            var source = engine.source(kept);
+            assertEquals(0.0F, source.priority());
+            assertThrows(IllegalArgumentException.class, () -> source.setPriority(Float.NaN));
+
+            source.setPriority(1.0F);
+            engine.executeOnAudioThread(() -> null);
+            var refused = engine.play(staticSound(ORIGIN, AttenuationModel.NONE, RolloffModel.DEFAULT, 0.0F));
+
+            assertEquals(1.0F, source.priority());
+            assertTrue(events.contains(new AudioEngineEvent.PlaybackStoppedEvent(refused, StopReason.CHANNEL_LIMIT)));
+            assertEquals(PlaybackState.PLAYING, engine.source(kept).state());
+
+            source.setPriority(0.0F);
+            engine.executeOnAudioThread(() -> null);
+            var newcomer = engine.play(staticSound(ORIGIN, AttenuationModel.NONE, RolloffModel.DEFAULT, 0.0F));
+
+            assertTrue(events.contains(new AudioEngineEvent.PlaybackStoppedEvent(kept, StopReason.CHANNEL_LIMIT)));
+            assertEquals(PlaybackState.PLAYING, engine.source(newcomer).state());
         } finally {
             engine.close();
         }

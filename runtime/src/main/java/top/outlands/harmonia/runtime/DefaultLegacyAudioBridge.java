@@ -117,11 +117,12 @@ public final class DefaultLegacyAudioBridge implements LegacyAudioBridge {
                 return LegacyCodecAdapter.open(legacyCodec, url);
             }
         }
-        InputStream input = url.openStream();
-        try {
+        // try-with-resources: a built-in decoder reads the whole resource before it returns and holds on to none
+        // of it, so nothing downstream could close the stream - not even a decoder that is never closed. Closing
+        // it here also covers a decoder that fails, and happens before the fallback below opens its own.
+        try (InputStream input = url.openStream()) {
             return decoderRegistry.find(resourceKey(filename)).decode(input);
         } catch (RuntimeException | Error e) {
-            input.close();
             // The built-in decoder is unusable here (missing natives, for instance). A Paulscode codec that can
             // read the extension still works, so fall back to it rather than losing the sound.
             ICodec legacyCodec = LegacyCodecRegistry.find(filename.getFilename());
@@ -159,7 +160,11 @@ public final class DefaultLegacyAudioBridge implements LegacyAudioBridge {
     @Override
     public PlaybackHandle openRawStream(top.outlands.harmonia.api.format.PcmFormat format,
                                         LegacyPlaybackOptions options) {
-        PlaybackHandle handle = engine.openRawStream(format, options.streamingPolicy());
+        PlaybackHandle handle = engine.openRawStream(
+                format,
+                options.streamingPolicy(),
+                options.priority() ? 1.0F : 0.0F
+        );
         AudioSource source = engine.source(handle);
         source.setVolume(scaledVolume(options.volume()));
         source.setPitch(options.pitch());
@@ -273,6 +278,14 @@ public final class DefaultLegacyAudioBridge implements LegacyAudioBridge {
     }
 
     @Override
+    public void setPriority(PlaybackHandle handle, boolean priority) {
+        AudioSource source = source(handle);
+        if (source != null) {
+            source.setPriority(priority ? 1.0F : 0.0F);
+        }
+    }
+
+    @Override
     public void feedRawAudioData(PlaybackHandle handle, byte[] data) {
         engine.feedRawAudioData(handle, data);
     }
@@ -353,7 +366,7 @@ public final class DefaultLegacyAudioBridge implements LegacyAudioBridge {
                 AudioVelocity.ZERO,
                 attenuation(options.attenuation()),
                 new RolloffModel(options.distOrRoll()),
-                0.0F,
+                options.priority() ? 1.0F : 0.0F,
                 "master",
                 options.relative(),
                 options.streamingPolicy()

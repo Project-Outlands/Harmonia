@@ -157,6 +157,9 @@ public class Source {
 
     public void setPriority(boolean priority) {
         this.priority = priority;
+        if (playbackHandle != null && soundSystem != null) {
+            soundSystem.setPriority(sourcename, priority);
+        }
     }
 
     public void setLooping(boolean looping) {

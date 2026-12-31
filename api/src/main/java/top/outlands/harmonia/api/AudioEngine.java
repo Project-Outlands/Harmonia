@@ -33,6 +33,14 @@ public interface AudioEngine extends AutoCloseable {
 
     PlaybackHandle openRawStream(PcmFormat format, StreamingPolicy streamingPolicy);
 
+    /**
+     * Opens a raw stream that asks to be kept: a priority above zero means it is never replaced to make room for
+     * another source. An engine that does not override this opens the stream without a priority.
+     */
+    default PlaybackHandle openRawStream(PcmFormat format, StreamingPolicy streamingPolicy, float priority) {
+        return openRawStream(format, streamingPolicy);
+    }
+
     void feedRawAudioData(PlaybackHandle handle, byte[] pcmData);
 
     void finishRawInput(PlaybackHandle handle);

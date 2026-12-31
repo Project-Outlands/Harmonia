@@ -181,14 +181,37 @@ public final class DefaultAudioEngine implements AudioEngine {
 
     @Override
     public PlaybackHandle openRawStream(PcmFormat format, StreamingPolicy streamingPolicy) {
+        return openRawStream(format, streamingPolicy, 0.0F);
+    }
+
+    @Override
+    public PlaybackHandle openRawStream(PcmFormat format, StreamingPolicy streamingPolicy, float priority) {
         requireState(AudioEngineState.RUNNING, "openRawStream");
         Objects.requireNonNull(format, "format");
         Objects.requireNonNull(streamingPolicy, "streamingPolicy");
+        if (!Float.isFinite(priority)) {
+            throw new IllegalArgumentException("priority must be finite");
+        }
         int frameSize = format.bytesPerFrame();
         int capacity = config.streamBufferSize() * config.streamBufferCount() * 4;
         capacity -= capacity % frameSize;
         var stream = new RawPcmStream(format, capacity, streamingPolicy);
-        return play(PlaybackRequest.stream(stream, streamingPolicy));
+        return play(new PlaybackRequest(
+                null,
+                stream,
+                true,
+                false,
+                1.0F,
+                1.0F,
+                AudioPosition.ZERO,
+                AudioVelocity.ZERO,
+                AttenuationModel.NONE,
+                RolloffModel.DEFAULT,
+                priority,
+                "master",
+                false,
+                streamingPolicy
+        ));
     }
 
     @Override
@@ -399,6 +422,7 @@ public final class DefaultAudioEngine implements AudioEngine {
             case AudioCommand.SetAttenuationCommand set -> handleSetAttenuation(set);
             case AudioCommand.SetRolloffCommand set -> handleSetRolloff(set);
             case AudioCommand.SetLoopingCommand set -> handleSetLooping(set);
+            case AudioCommand.SetPriorityCommand set -> handleSetPriority(set);
             case AudioCommand.SeekCommand seek -> handleSeek(seek);
             case AudioCommand.FeedRawAudioDataCommand feed -> handleFeedRawAudioData(feed);
             case AudioCommand.FinishRawInputCommand finish -> handleFinishRawInput(finish);
@@ -512,12 +536,14 @@ public final class DefaultAudioEngine implements AudioEngine {
     /**
      * Decides whether a new source gets a voice, and makes room for it when a pool is full.
      *
-     * <p>Static and streaming sources sit in separate pools, as in Paulscode and in current vanilla. Streaming
-     * sources take precedence: a stream may use a static slot that nothing is using, a static source never takes a
-     * streaming slot, and an audible stream is never replaced - background music, a record and a mod's music keep
-     * playing, and a new stream is refused instead (which is also what current vanilla does when its pool is full).
-     * A static source that is inaudible (out of earshot, volume zero) does make room for another stream. Inside the
-     * static pool the quietest source goes first, then the oldest.
+     * <p>Static and streaming sources sit in separate pools, as in Paulscode and in current vanilla, and the two
+     * pools together never hold more sources than their limits add up to. Streaming sources take precedence: a
+     * stream may borrow a static slot that nothing is using, a static source never takes a streaming slot, and an
+     * audible stream is never replaced - background music, a record and a mod's music keep playing, and a new
+     * stream is refused instead (which is also what current vanilla does when its pool is full). A static source
+     * gets a slot of its own pool that no stream has borrowed; failing that the quietest static source goes first,
+     * then the oldest, and a stream that cannot be heard gives a borrowed slot back. A source that asked for
+     * priority is never replaced.
      *
      * @return false when the source must not be started
      */
@@ -538,10 +564,16 @@ public final class DefaultAudioEngine implements AudioEngine {
             evict(victim);
             return true;
         }
-        if (statics.size() < config.maxStaticChannels()) {
+        int borrowed = Math.max(0, streams.size() - config.maxStreamingChannels());
+        if (statics.size() + borrowed < config.maxStaticChannels()) {
             return true;
         }
         var victim = leastImportant(statics, false);
+        if (victim == null && borrowed > 0) {
+            // No static source can go, but the static pool is not full of static sources: streams are holding
+            // slots in it. One that cannot be heard hands its slot back, the way it makes room for another stream.
+            victim = leastImportant(streams, true);
+        }
         if (victim == null) {
             return false;
         }
@@ -797,10 +829,21 @@ public final class DefaultAudioEngine implements AudioEngine {
     private void handleSetLooping(AudioCommand.SetLoopingCommand command) {
         var source = requireSource(command.handle());
         source.setLoopingInternal(command.looping());
+        var session = streamSessionManager.get(command.handle());
+        if (session != null) {
+            // A streaming channel loops by being fed again, so the session has to know before its feeder reaches
+            // the end of the file.
+            session.setLooping(command.looping());
+        }
         var channel = source.channel();
         if (channel != null) {
             applyLooping(channel, command.looping());
         }
+    }
+
+    private void handleSetPriority(AudioCommand.SetPriorityCommand command) {
+        // Nothing on the backend changes: the priority only decides whether this source may be replaced later.
+        requireSource(command.handle()).setPriorityInternal(command.priority());
     }
 
     private void openBackend() {

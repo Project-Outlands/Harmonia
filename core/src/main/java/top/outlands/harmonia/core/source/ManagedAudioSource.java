@@ -22,7 +22,7 @@ public final class ManagedAudioSource implements AudioSource {
     private volatile BackendChannel channel;
     private volatile BackendBuffer buffer;
     private final boolean streaming;
-    private final float priority;
+    private volatile float priority;
     private final boolean relativeToListener;
 
     public ManagedAudioSource(
@@ -112,9 +112,11 @@ public final class ManagedAudioSource implements AudioSource {
     }
 
     /**
-     * How much this source asked to be kept, from {@link top.outlands.harmonia.api.playback.PlaybackRequest#priority()}.
-     * Anything above zero means it is never replaced to make room for another source.
+     * How much this source asked to be kept: {@link top.outlands.harmonia.api.playback.PlaybackRequest#priority()}
+     * unless {@link #setPriority(float)} changed it since. Anything above zero means it is never replaced to make
+     * room for another source.
      */
+    @Override
     public float priority() {
         return priority;
     }
@@ -163,6 +165,10 @@ public final class ManagedAudioSource implements AudioSource {
         this.looping = looping;
     }
 
+    public void setPriorityInternal(float priority) {
+        this.priority = priority;
+    }
+
     @Override
     public void setVolume(float volume) {
         if (!Float.isFinite(volume) || volume < 0.0F) {
@@ -202,6 +208,14 @@ public final class ManagedAudioSource implements AudioSource {
     @Override
     public void setLooping(boolean looping) {
         commandSink.accept(new AudioCommand.SetLoopingCommand(handle, looping));
+    }
+
+    @Override
+    public void setPriority(float priority) {
+        if (!Float.isFinite(priority)) {
+            throw new IllegalArgumentException("priority must be finite");
+        }
+        commandSink.accept(new AudioCommand.SetPriorityCommand(handle, priority));
     }
 
     @Override

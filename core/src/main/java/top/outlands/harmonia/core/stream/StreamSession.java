@@ -26,6 +26,7 @@ public final class StreamSession {
     private volatile boolean ended;
     private volatile boolean everPlayed;
     private volatile boolean paused;
+    private volatile boolean looping;
     private volatile Throwable failure;
     private long underruns;
     private Thread feeder;
@@ -42,6 +43,7 @@ public final class StreamSession {
         this.ringBuffer = Objects.requireNonNull(ringBuffer, "ringBuffer");
         this.channel = Objects.requireNonNull(channel, "channel");
         this.eventPublisher = Objects.requireNonNull(eventPublisher, "eventPublisher");
+        this.looping = request.looping();
         int frameSize = request.stream().format().bytesPerFrame();
         int pendingCapacity = channel.bufferSize() - channel.bufferSize() % frameSize;
         this.pending = new byte[pendingCapacity];
@@ -125,6 +127,15 @@ public final class StreamSession {
         return paused;
     }
 
+    /**
+     * Looping is what the feeder does when it reaches the end of the file, so it has to follow the source's current
+     * setting instead of the one the stream was started with. Turning it off lets the current pass finish and then
+     * ends the stream; turning it on makes the feeder start over at the end of the pass it is in.
+     */
+    public void setLooping(boolean looping) {
+        this.looping = looping;
+    }
+
     public int feed(byte[] data, int offset, int length) {
         if (!(request.stream() instanceof RawPcmStream raw)) {
             throw new AudioException("Stream is not a raw PCM input");
@@ -198,7 +209,7 @@ public final class StreamSession {
             while (!closed && !inputFinished) {
                 int read = request.stream().read(chunk, 0, chunk.length);
                 if (read < 0) {
-                    if (request.looping() && request.stream() instanceof DecodedStream decoded) {
+                    if (looping && request.stream() instanceof DecodedStream decoded) {
                         decoded.seekFrames(0);
                         continue;
                     }

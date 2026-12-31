@@ -30,6 +30,9 @@ public final class LegacySourceBinding {
             }
             AudioSource modern = bridge.engineSource(handle);
             if (modern == null) {
+                // The engine no longer has it: another source took its channel, it ended, or it failed. Forgetting
+                // the handle keeps the source from being resumed and lets a later play() start it again.
+                source.detach();
                 continue;
             }
             if (!same(source.sourceVolume, modern.volume())) {
@@ -50,6 +53,9 @@ public final class LegacySourceBinding {
             }
             if (source.toLoop != modern.looping()) {
                 bridge.setLooping(handle, source.toLoop);
+            }
+            if (!same(source.priority ? 1.0F : 0.0F, modern.priority())) {
+                bridge.setPriority(handle, source.priority);
             }
             if (legacyAttenuation(source.attModel) != modern.attenuation()) {
                 bridge.setAttenuation(handle, source.attModel);

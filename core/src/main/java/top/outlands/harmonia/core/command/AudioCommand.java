@@ -21,6 +21,7 @@ public sealed interface AudioCommand permits
         AudioCommand.SetAttenuationCommand,
         AudioCommand.SetRolloffCommand,
         AudioCommand.SetLoopingCommand,
+        AudioCommand.SetPriorityCommand,
         AudioCommand.SeekCommand,
         AudioCommand.FeedRawAudioDataCommand,
         AudioCommand.FinishRawInputCommand,
@@ -69,6 +70,9 @@ public sealed interface AudioCommand permits
     }
 
     record SetLoopingCommand(PlaybackHandle handle, boolean looping) implements AudioCommand {
+    }
+
+    record SetPriorityCommand(PlaybackHandle handle, float priority) implements AudioCommand {
     }
 
     record SeekCommand(PlaybackHandle handle, long frameIndex) implements AudioCommand {

@@ -158,10 +158,9 @@ public class SoundSystem {
             }
             if (bridge != null) {
                 // A globally installed bridge that points at the engine being closed must not survive it, or the
-                // next SoundSystem would be built on a dead engine.
-                if (LegacyBridges.getInstalled() == bridge) {
-                    LegacyBridges.clear();
-                }
+                // next SoundSystem would be built on a dead engine. Only when it is still this one: another thread
+                // may have installed a different bridge in the meantime.
+                LegacyBridges.clearIfInstalled(bridge);
                 bridge.close();
             }
             if (soundLibrary != null) {
@@ -391,7 +390,11 @@ public class SoundSystem {
     public void setPriority(String sourcename, boolean priority) {
         Source source = soundLibrary.getSource(sourcename);
         if (source != null) {
-            source.setPriority(priority);
+            // The field, not Source.setPriority: that one comes back here for a source that is already playing.
+            source.priority = priority;
+            if (source.playbackHandle() != null) {
+                requireBridge().setPriority(source.playbackHandle(), priority);
+            }
         }
     }
 
@@ -465,10 +468,18 @@ public class SoundSystem {
             if (source == null || source.removed) {
                 return;
             }
-            if (source.playbackHandle() == null) {
+            PlaybackHandle handle = source.playbackHandle();
+            if (handle != null && requireBridge().engineSource(handle) == null) {
+                // The engine dropped that source when it took the channel back (or when it ended, or when it was
+                // refused a channel in the first place), so the handle is dead. Forgetting it is what makes this
+                // call start the source again instead of resuming something that no longer exists.
+                source.detach();
+                handle = null;
+            }
+            if (handle == null) {
                 startSource(source);
             } else {
-                requireBridge().resume(source.playbackHandle());
+                requireBridge().resume(handle);
             }
         }
     }
@@ -752,7 +763,8 @@ public class SoundSystem {
                 source.attModel,
                 source.distOrRoll,
                 false,
-                source.rawDataStream ? StreamingPolicy.DROP_OLDEST : StreamingPolicy.BLOCK
+                source.rawDataStream ? StreamingPolicy.DROP_OLDEST : StreamingPolicy.BLOCK,
+                source.priority
         );
     }
 

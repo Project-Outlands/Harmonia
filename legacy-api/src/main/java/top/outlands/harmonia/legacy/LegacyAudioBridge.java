@@ -51,6 +51,13 @@ public interface LegacyAudioBridge {
 
     void setLooping(PlaybackHandle handle, boolean looping);
 
+    /**
+     * Whether the source asks to be kept: a source with priority is never replaced to make room for another one. A
+     * bridge that does not override this leaves the priority the source was started with in place.
+     */
+    default void setPriority(PlaybackHandle handle, boolean priority) {
+    }
+
     void feedRawAudioData(PlaybackHandle handle, byte[] data);
 
     void finishRawInput(PlaybackHandle handle);
