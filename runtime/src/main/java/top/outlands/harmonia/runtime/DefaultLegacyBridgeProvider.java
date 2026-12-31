@@ -22,7 +22,9 @@ public final class DefaultLegacyBridgeProvider implements LegacyBridgeProvider {
                 256,
                 64L * 1024L * 1024L,
                 SoundSystemConfig.getStreamingBufferSize(),
-                SoundSystemConfig.getNumberStreamingBuffers()
+                SoundSystemConfig.getNumberStreamingBuffers(),
+                SoundSystemConfig.getNumberNormalChannels(),
+                SoundSystemConfig.getNumberStreamingChannels()
         ));
         engine.setMasterVolume(SoundSystemConfig.getMasterGain());
         return new DefaultLegacyAudioBridge(engine);

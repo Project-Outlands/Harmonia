@@ -21,6 +21,13 @@ public final class LegacySourceBinding {
             if (handle == null) {
                 continue;
             }
+            if (source.removed) {
+                // The library no longer has this source. Whatever it was driving has to stop, and the handle is
+                // forgotten so nothing tries to resume it.
+                bridge.stop(handle);
+                source.detach();
+                continue;
+            }
             AudioSource modern = bridge.engineSource(handle);
             if (modern == null) {
                 continue;

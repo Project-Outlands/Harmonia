@@ -2,6 +2,9 @@ package top.outlands.harmonia.runtime;
 
 import paulscode.sound.FilenameURL;
 import paulscode.sound.ICodec;
+import paulscode.sound.SoundSystemConfig;
+import paulscode.sound.codecs.CodecJOrbis;
+import paulscode.sound.codecs.CodecWav;
 import top.outlands.harmonia.api.AudioEngine;
 import top.outlands.harmonia.api.AudioException;
 import top.outlands.harmonia.api.audio.*;
@@ -22,9 +25,13 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URL;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 
 public final class DefaultLegacyAudioBridge implements LegacyAudioBridge {
+    /** The codecs Harmonia's own {@code SoundSystem} registers; anything else was registered by a mod. */
+    private static final Set<Class<?>> DEFAULT_LEGACY_CODECS = Set.of(CodecJOrbis.class, CodecWav.class);
+
     private final AudioEngine engine;
     private final DecoderRegistry decoderRegistry;
     private final AtomicLong bufferIds = new AtomicLong();
@@ -87,10 +94,12 @@ public final class DefaultLegacyAudioBridge implements LegacyAudioBridge {
     @Override
     public AudioBuffer loadStatic(FilenameURL filename) throws Exception {
         URL url = requireUrl(filename);
-        ICodec legacyCodec = LegacyCodecRegistry.find(filename.getFilename());
-        if (legacyCodec != null) {
-            try (DecodedStream stream = LegacyCodecAdapter.open(legacyCodec, url)) {
-                return readAll(stream);
+        if (!prefersBuiltInDecoder(filename)) {
+            ICodec legacyCodec = LegacyCodecRegistry.find(filename.getFilename());
+            if (legacyCodec != null) {
+                try (DecodedStream stream = LegacyCodecAdapter.open(legacyCodec, url)) {
+                    return readAll(stream);
+                }
             }
         }
         try (InputStream input = url.openStream();
@@ -102,17 +111,37 @@ public final class DefaultLegacyAudioBridge implements LegacyAudioBridge {
     @Override
     public PcmStream openStreaming(FilenameURL filename) throws Exception {
         URL url = requireUrl(filename);
-        ICodec legacyCodec = LegacyCodecRegistry.find(filename.getFilename());
-        if (legacyCodec != null) {
-            return LegacyCodecAdapter.open(legacyCodec, url);
+        if (!prefersBuiltInDecoder(filename)) {
+            ICodec legacyCodec = LegacyCodecRegistry.find(filename.getFilename());
+            if (legacyCodec != null) {
+                return LegacyCodecAdapter.open(legacyCodec, url);
+            }
         }
         InputStream input = url.openStream();
         try {
             return decoderRegistry.find(resourceKey(filename)).decode(input);
         } catch (RuntimeException | Error e) {
             input.close();
+            // The built-in decoder is unusable here (missing natives, for instance). A Paulscode codec that can
+            // read the extension still works, so fall back to it rather than losing the sound.
+            ICodec legacyCodec = LegacyCodecRegistry.find(filename.getFilename());
+            if (legacyCodec != null) {
+                return LegacyCodecAdapter.open(legacyCodec, url);
+            }
             throw e;
         }
+    }
+
+    /**
+     * Built-in decoders win over the Paulscode codecs Harmonia registers itself: they can seek, which is what a
+     * looping stream needs. A codec a mod registered for the extension keeps precedence, as in Paulscode.
+     */
+    private boolean prefersBuiltInDecoder(FilenameURL filename) {
+        Class<?> codecClass = SoundSystemConfig.getCodecClass(filename.getFilename());
+        if (codecClass != null && !DEFAULT_LEGACY_CODECS.contains(codecClass)) {
+            return false;
+        }
+        return decoderRegistry.extensions().contains(DecoderRegistry.extension(resourceKey(filename).path()));
     }
 
     @Override

@@ -7,5 +7,7 @@ public enum StopReason {
     CONTEXT_RECREATED,
     ENGINE_CLOSED,
     PLAYBACK_ENDED,
-    FAILURE
+    FAILURE,
+    /** The channel pool was full: this source was stopped to make room, or it was the one that was not started. */
+    CHANNEL_LIMIT
 }

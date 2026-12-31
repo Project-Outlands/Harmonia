@@ -85,6 +85,7 @@ public class Source {
     }
 
     public void cleanup() {
+        removed = true;
         if (audioSource != null) {
             audioSource = null;
         }
@@ -285,19 +286,19 @@ public class Source {
     }
 
     public boolean active() {
-        return playbackHandle != null;
+        return !removed;
     }
 
     public boolean playing() {
-        return audioSource != null && audioSource.state() == PlaybackState.PLAYING;
+        return !removed && audioSource != null && audioSource.state() == PlaybackState.PLAYING;
     }
 
     public boolean stopped() {
-        return audioSource == null || audioSource.state() == PlaybackState.STOPPED;
+        return removed || audioSource == null || audioSource.state() == PlaybackState.STOPPED;
     }
 
     public boolean paused() {
-        return audioSource != null && audioSource.state() == PlaybackState.PAUSED;
+        return !removed && audioSource != null && audioSource.state() == PlaybackState.PAUSED;
     }
 
     public float millisecondsPlayed() {
@@ -311,6 +312,16 @@ public class Source {
     void attach(PlaybackHandle handle, AudioSource audioSource) {
         this.playbackHandle = handle;
         this.audioSource = audioSource;
+    }
+
+    /**
+     * Forgets the engine source this was driving, without removing the source from the library. A stopped source
+     * keeps its name and settings so that playing it again starts a new engine source, the way Paulscode replays a
+     * stopped source.
+     */
+    public void detach() {
+        playbackHandle = null;
+        audioSource = null;
     }
 
     public PlaybackHandle playbackHandle() {

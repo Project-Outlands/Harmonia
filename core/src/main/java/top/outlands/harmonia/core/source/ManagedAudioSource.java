@@ -21,6 +21,9 @@ public final class ManagedAudioSource implements AudioSource {
     private volatile boolean looping;
     private volatile BackendChannel channel;
     private volatile BackendBuffer buffer;
+    private final boolean streaming;
+    private final float priority;
+    private final boolean relativeToListener;
 
     public ManagedAudioSource(
             PlaybackHandle handle,
@@ -31,7 +34,10 @@ public final class ManagedAudioSource implements AudioSource {
             AudioVelocity velocity,
             AttenuationModel attenuation,
             RolloffModel rolloff,
-            boolean looping
+            boolean looping,
+            boolean streaming,
+            float priority,
+            boolean relativeToListener
     ) {
         this.handle = Objects.requireNonNull(handle, "handle");
         this.commandSink = Objects.requireNonNull(commandSink, "commandSink");
@@ -42,6 +48,9 @@ public final class ManagedAudioSource implements AudioSource {
         this.attenuation = Objects.requireNonNull(attenuation, "attenuation");
         this.rolloff = Objects.requireNonNull(rolloff, "rolloff");
         this.looping = looping;
+        this.streaming = streaming;
+        this.priority = priority;
+        this.relativeToListener = relativeToListener;
     }
 
     @Override
@@ -95,6 +104,23 @@ public final class ManagedAudioSource implements AudioSource {
 
     public BackendChannel channel() {
         return channel;
+    }
+
+    /** Which channel pool this source belongs to. */
+    public boolean streaming() {
+        return streaming;
+    }
+
+    /**
+     * How much this source asked to be kept, from {@link top.outlands.harmonia.api.playback.PlaybackRequest#priority()}.
+     * Anything above zero means it is never replaced to make room for another source.
+     */
+    public float priority() {
+        return priority;
+    }
+
+    public boolean relativeToListener() {
+        return relativeToListener;
     }
 
     public void channel(BackendChannel channel) {

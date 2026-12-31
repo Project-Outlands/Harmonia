@@ -237,7 +237,21 @@ public class SoundSystemConfig {
     public static synchronized ICodec getCodec(String filename) {
         for (Codec codec : codecs) {
             if (filename != null && filename.matches(codec.extensionRegX)) {
-                return codec.newInstance();
+                return codec.getInstance();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The codec class registered for a filename, or null when none matches. Unlike {@link #getCodec(String)} this
+     * does not instantiate the codec, so callers that only need to know which codec was registered (to tell the
+     * Paulscode defaults apart from one a mod registered) do not pay for constructing it.
+     */
+    public static synchronized Class getCodecClass(String filename) {
+        for (Codec codec : codecs) {
+            if (filename != null && filename.matches(codec.extensionRegX)) {
+                return codec.iCodecClass;
             }
         }
         return null;
@@ -302,16 +316,20 @@ public class SoundSystemConfig {
         }
     }
 
-    private static final class Codec {
-        private final String extensionRegX;
-        private final Class iCodecClass;
+    /**
+     * Package-private with public members, as in the original Paulscode class: code in this package compiled
+     * against the original jars refers to it by those names.
+     */
+    static class Codec {
+        public final String extensionRegX;
+        public final Class iCodecClass;
 
-        private Codec(String extensionRegX, Class iCodecClass) {
+        public Codec(String extensionRegX, Class iCodecClass) {
             this.extensionRegX = extensionRegX;
             this.iCodecClass = iCodecClass;
         }
 
-        private ICodec newInstance() {
+        public ICodec getInstance() {
             try {
                 return (ICodec) iCodecClass.getDeclaredConstructor().newInstance();
             } catch (ReflectiveOperationException | RuntimeException e) {

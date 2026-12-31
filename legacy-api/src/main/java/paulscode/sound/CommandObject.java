@@ -137,9 +137,13 @@ public class CommandObject {
         floatArgs = new float[] {x, y, z};
     }
 
-    public CommandObject(int command, float a, float b, float c, float d, float e, float f, float g) {
+    /**
+     * Listener orientation: {@code (IFFFFFF)V} is the descriptor the original Paulscode class has, and bytecode
+     * compiled against the original jars creates {@code SET_LISTENER_ORIENTATION} commands with it.
+     */
+    public CommandObject(int command, float x, float y, float z, float upX, float upY, float upZ) {
         this(command);
-        floatArgs = new float[] {a, b, c, d, e, f, g};
+        floatArgs = new float[] {x, y, z, upX, upY, upZ};
     }
 
     public CommandObject(int command, boolean priority, boolean toStream, boolean toLoop,

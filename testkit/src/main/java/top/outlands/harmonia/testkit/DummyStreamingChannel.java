@@ -173,6 +173,9 @@ public final class DummyStreamingChannel implements BackendStreamingChannel {
 
     @Override
     public void close() {
+        if (closed) {
+            return;
+        }
         closed = true;
         playing = false;
         operations.add("closeStream:" + id.value());

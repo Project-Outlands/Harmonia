@@ -14,8 +14,40 @@ public record EngineConfig(
         int maxCachedBuffers,
         long maxCachedBytes,
         int streamBufferSize,
-        int streamBufferCount
+        int streamBufferCount,
+        int maxStaticChannels,
+        int maxStreamingChannels
 ) {
+    /**
+     * Without channel limits. Kept for callers that predate them; a limit-less engine never refuses or replaces a
+     * source, which is rarely what a game wants.
+     */
+    public EngineConfig(
+            String name,
+            String version,
+            AudioBackend backend,
+            AudioResourceResolver resourceResolver,
+            int commandQueueCapacity,
+            int maxCachedBuffers,
+            long maxCachedBytes,
+            int streamBufferSize,
+            int streamBufferCount
+    ) {
+        this(
+                name,
+                version,
+                backend,
+                resourceResolver,
+                commandQueueCapacity,
+                maxCachedBuffers,
+                maxCachedBytes,
+                streamBufferSize,
+                streamBufferCount,
+                Integer.MAX_VALUE,
+                Integer.MAX_VALUE
+        );
+    }
+
     public EngineConfig {
         if (name == null || name.isBlank()) {
             throw new IllegalArgumentException("name must not be blank");
@@ -39,6 +71,9 @@ public record EngineConfig(
         }
         if (streamBufferCount <= 0) {
             throw new IllegalArgumentException("streamBufferCount must be positive");
+        }
+        if (maxStaticChannels <= 0 || maxStreamingChannels <= 0) {
+            throw new IllegalArgumentException("channel limits must be positive");
         }
     }
 }

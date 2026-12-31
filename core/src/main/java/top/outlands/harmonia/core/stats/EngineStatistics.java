@@ -6,6 +6,8 @@ public final class EngineStatistics {
     private final AtomicLong completedCommands = new AtomicLong();
     private final AtomicLong failedCommands = new AtomicLong();
     private final AtomicLong droppedCommands = new AtomicLong();
+    private final AtomicLong channelLimitEvictions = new AtomicLong();
+    private final AtomicLong channelLimitRefusals = new AtomicLong();
 
     public void commandCompleted() {
         completedCommands.incrementAndGet();
@@ -34,5 +36,23 @@ public final class EngineStatistics {
 
     public long droppedCommands() {
         return droppedCommands.get();
+    }
+
+    /** Records a source that was stopped to make room in a full channel pool. */
+    public void channelLimitEvicted() {
+        channelLimitEvictions.incrementAndGet();
+    }
+
+    /** Records a source that was not started because its channel pool was full. */
+    public void channelLimitRefused() {
+        channelLimitRefusals.incrementAndGet();
+    }
+
+    public long channelLimitEvictions() {
+        return channelLimitEvictions.get();
+    }
+
+    public long channelLimitRefusals() {
+        return channelLimitRefusals.get();
     }
 }

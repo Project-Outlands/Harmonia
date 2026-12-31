@@ -44,8 +44,14 @@ public final class MinecraftAudioInstaller {
                 new Class<?>[0]
         );
         AudioEngine engine = AudioEngines.create(engineConfig(resourceManager));
-        engine.setMasterVolume(SoundSystemConfig.getMasterGain());
-        return install(engine);
+        try {
+            engine.setMasterVolume(SoundSystemConfig.getMasterGain());
+            return install(engine);
+        } catch (RuntimeException | Error e) {
+            // An engine nobody ends up holding still owns an audio thread, so it has to be closed here.
+            engine.close();
+            throw e;
+        }
     }
 
     static EngineConfig engineConfig(IResourceManager resourceManager) {
@@ -58,7 +64,9 @@ public final class MinecraftAudioInstaller {
                 256,
                 64L * 1024L * 1024L,
                 SoundSystemConfig.getStreamingBufferSize(),
-                SoundSystemConfig.getNumberStreamingBuffers()
+                SoundSystemConfig.getNumberStreamingBuffers(),
+                SoundSystemConfig.getNumberNormalChannels(),
+                SoundSystemConfig.getNumberStreamingChannels()
         );
     }
 

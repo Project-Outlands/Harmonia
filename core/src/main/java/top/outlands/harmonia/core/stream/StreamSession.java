@@ -12,6 +12,8 @@ import java.util.Objects;
 import java.util.function.Consumer;
 
 public final class StreamSession {
+    private static final System.Logger LOGGER = System.getLogger(StreamSession.class.getName());
+
     private final PlaybackHandle handle;
     private final PlaybackRequest request;
     private final PcmRingBuffer ringBuffer;
@@ -23,6 +25,8 @@ public final class StreamSession {
     private volatile boolean closed;
     private volatile boolean ended;
     private volatile boolean everPlayed;
+    private volatile boolean paused;
+    private volatile Throwable failure;
     private long underruns;
     private Thread feeder;
 
@@ -57,7 +61,9 @@ public final class StreamSession {
     }
 
     public void pump() {
-        if (closed || ended) {
+        // A paused session is left alone: the channel reports itself as not playing, and starting it again from
+        // here would turn an explicit pause into a resume.
+        if (closed || ended || paused) {
             return;
         }
         channel.processedBuffers();
@@ -98,6 +104,27 @@ public final class StreamSession {
         ringBuffer.close();
     }
 
+    public void pause() {
+        if (closed) {
+            return;
+        }
+        paused = true;
+        channel.pause();
+    }
+
+    public void resume() {
+        if (closed) {
+            return;
+        }
+        paused = false;
+        channel.play();
+        everPlayed = true;
+    }
+
+    public boolean isPaused() {
+        return paused;
+    }
+
     public int feed(byte[] data, int offset, int length) {
         if (!(request.stream() instanceof RawPcmStream raw)) {
             throw new AudioException("Stream is not a raw PCM input");
@@ -125,6 +152,14 @@ public final class StreamSession {
 
     public boolean isEnded() {
         return ended;
+    }
+
+    /**
+     * What the feeder thread ran into, or null. A failed session is not a finished one: it is stopped with
+     * {@link top.outlands.harmonia.api.lifecycle.StopReason#FAILURE} and the cause is logged.
+     */
+    public Throwable failure() {
+        return failure;
     }
 
     public long underruns() {
@@ -179,7 +214,11 @@ public final class StreamSession {
                     break;
                 }
             }
-        } catch (IOException | RuntimeException e) {
+        } catch (Throwable e) {
+            // Swallowing this used to make a decoder that cannot seek (or anything else that goes wrong in here)
+            // look exactly like a stream that simply ended. Record it so the session stops as a failure.
+            failure = e;
+            LOGGER.log(System.Logger.Level.WARNING, "Stream feeder for " + handle + " failed", e);
             inputFinished = true;
             ringBuffer.close();
         }

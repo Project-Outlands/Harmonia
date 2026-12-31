@@ -41,8 +41,13 @@ public final class StreamSessionManager {
     public void updateAll() {
         for (var session : sessions.values()) {
             session.pump();
-            if (session.isEnded()) {
-                sessions.remove(session.handle());
+            if (session.failure() != null) {
+                // remove() closes the session: dropping it from the map alone would leave the decoder and the
+                // channel open for the rest of the engine's life.
+                remove(session.handle());
+                endHandler.accept(session.handle(), StopReason.FAILURE);
+            } else if (session.isEnded()) {
+                remove(session.handle());
                 endHandler.accept(session.handle(), StopReason.PLAYBACK_ENDED);
             }
         }

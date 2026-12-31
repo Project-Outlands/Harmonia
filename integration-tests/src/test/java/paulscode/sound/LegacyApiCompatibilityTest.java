@@ -8,6 +8,7 @@ import top.outlands.harmonia.api.playback.PlaybackHandle;
 import top.outlands.harmonia.api.stream.StreamingPolicy;
 import top.outlands.harmonia.legacy.LegacyPlaybackOptions;
 import top.outlands.harmonia.runtime.DefaultLegacyAudioBridge;
+import top.outlands.harmonia.runtime.DefaultLegacyBridgeProvider;
 import top.outlands.harmonia.legacy.LegacyBridges;
 import top.outlands.harmonia.testkit.AudioTestFixtures;
 import top.outlands.harmonia.testkit.DummyAudioBackend;
@@ -229,6 +230,194 @@ class LegacyApiCompatibilityTest {
     }
 
     @Test
+    void aSourceMarkedRemovedStopsPlaying() throws Exception {
+        var backend = new DummyAudioBackend();
+        var engine = AudioTestFixtures.newEngine(backend);
+        var bridge = new DefaultLegacyAudioBridge(engine);
+        var system = new SoundSystem(bridge);
+        Path wav = tempDir.resolve("removed.wav");
+        Files.write(wav, wavBytes());
+        try {
+            system.initialize();
+            system.newStreamingSource(false, "removed", wav.toUri().toURL(), "removed.wav", true,
+                    0.0F, 0.0F, 0.0F, SoundSystemConfig.ATTENUATION_NONE, 0.03F);
+            system.play("removed");
+            Source source = system.soundLibrary.getSource("removed");
+            assertTrue(system.playing("removed"));
+
+            source.removed = true;
+            waitForSync();
+
+            assertFalse(system.playing("removed"));
+            assertNull(source.playbackHandle());
+            system.play("removed");
+            assertNull(source.playbackHandle(), "a removed source must not be started again");
+        } finally {
+            system.cleanup();
+        }
+    }
+
+    @Test
+    void stopThenPlayStartsTheSourceAgain() throws Exception {
+        var backend = new DummyAudioBackend();
+        var engine = AudioTestFixtures.newEngine(backend);
+        var bridge = new DefaultLegacyAudioBridge(engine);
+        var system = new SoundSystem(bridge);
+        Path wav = tempDir.resolve("again.wav");
+        Files.write(wav, wavBytes());
+        try {
+            system.initialize();
+            system.newSource(false, "again", wav.toUri().toURL(), "again.wav", false,
+                    0.0F, 0.0F, 0.0F, SoundSystemConfig.ATTENUATION_NONE, 0.03F);
+            system.play("again");
+            Source source = system.soundLibrary.getSource("again");
+            PlaybackHandle first = source.playbackHandle();
+            assertNotNull(first);
+
+            system.stop("again");
+
+            assertNull(source.playbackHandle());
+            assertFalse(system.playing("again"));
+
+            system.play("again");
+
+            assertNotNull(source.playbackHandle());
+            assertNotEquals(first, source.playbackHandle());
+            assertTrue(system.playing("again"));
+        } finally {
+            system.cleanup();
+        }
+    }
+
+    @Test
+    void loopingOggStreamingSourceKeepsPlaying() throws Exception {
+        var backend = new DummyAudioBackend();
+        var engine = AudioTestFixtures.newEngine(backend);
+        var bridge = new DefaultLegacyAudioBridge(engine);
+        var system = new SoundSystem(bridge);
+        byte[] ogg = oggBytes();
+        Path file = tempDir.resolve("loop.ogg");
+        Files.write(file, ogg);
+        try {
+            system.initialize();
+            system.newStreamingSource(false, "loop", file.toUri().toURL(), "loop.ogg", true,
+                    0.0F, 0.0F, 0.0F, SoundSystemConfig.ATTENUATION_NONE, 0.03F);
+            system.play("loop");
+
+            long onePass = decodedLength(ogg);
+            for (int i = 0; i < 400 && queuedBytes(backend) <= onePass; i++) {
+                engine.update(System.nanoTime());
+                engine.executeOnAudioThread(() -> null);
+                Thread.sleep(5L);
+            }
+
+            assertTrue(queuedBytes(backend) > onePass,
+                    "a looping stream must be fed past the end of its first pass");
+            assertTrue(system.playing("loop"), "a looping stream must not stop after the first pass");
+        } finally {
+            system.cleanup();
+        }
+    }
+
+    @Test
+    void legacyCodecStreamCanSeekBackToTheStart() throws Exception {
+        SoundSystemConfig.setCodec("cnt", CountingCodec.class);
+        URL url = tempDir.resolve("data.cnt").toUri().toURL();
+        try (var stream = top.outlands.harmonia.legacy.codec.LegacyCodecAdapter.open(
+                SoundSystemConfig.getCodec("data.cnt"), url)) {
+            byte[] first = readAll(stream);
+            assertEquals(4 * 256, first.length);
+            assertEquals(-1, stream.read(new byte[16], 0, 16));
+
+            stream.seekFrames(0);
+            assertArrayEquals(first, readAll(stream));
+
+            stream.seekFrames(100);
+            assertEquals(100L, stream.positionFrames());
+            assertArrayEquals(
+                    java.util.Arrays.copyOfRange(first, 200, first.length),
+                    readAll(stream)
+            );
+        }
+    }
+
+    @Test
+    void aCustomOggCodecRegisteredBeforeConstructionSurvives() throws Exception {
+        SoundSystemConfig.setCodec("ogg", SilenceCodec.class);
+        var backend = new DummyAudioBackend();
+        var engine = AudioTestFixtures.newEngine(backend);
+        var system = new SoundSystem(new DefaultLegacyAudioBridge(engine));
+        try {
+            system.initialize();
+
+            assertTrue(SoundSystemConfig.getCodec("sound.ogg") instanceof SilenceCodec,
+                    "a codec registered before the SoundSystem was constructed must not be overwritten");
+        } finally {
+            system.cleanup();
+            SoundSystemConfig.setCodec("ogg", paulscode.sound.codecs.CodecJOrbis.class);
+        }
+    }
+
+    @Test
+    void failedConstructionStopsTheTickerAndTheEngine() throws Exception {
+        var backend = new FailingOpenDeviceBackend(new DummyAudioBackend());
+        var engine = AudioTestFixtures.newEngine(backend);
+        var bridge = new DefaultLegacyAudioBridge(engine);
+        LegacyBridges.install(bridge);
+        try {
+            assertThrows(RuntimeException.class, SoundSystem::new);
+
+            assertEquals(AudioEngineState.CLOSED, engine.state());
+            assertNull(LegacyBridges.getInstalled());
+            assertFalse(SoundSystem.initialized());
+            assertNoThread("paulscode-compatibility-ticker");
+            assertNoThread("harmonia-audio-thread");
+        } finally {
+            LegacyBridges.clear();
+        }
+    }
+
+    @Test
+    void audioEngineIsNotHandedOutAfterCleanup() {
+        var backend = new DummyAudioBackend();
+        var engine = AudioTestFixtures.newEngine(backend);
+        var bridge = new DefaultLegacyAudioBridge(engine);
+        var system = new SoundSystem(bridge);
+        system.initialize();
+        assertSame(engine, system.getAudioEngine());
+
+        system.cleanup();
+
+        assertNull(system.getAudioEngine());
+        assertEquals(AudioEngineState.CLOSED, engine.state());
+    }
+
+    @Test
+    void thePaulscodeNormalChannelCountIsApplied() throws Exception {
+        int previous = SoundSystemConfig.getNumberNormalChannels();
+        SoundSystemConfig.setNumberNormalChannels(1);
+        var system = new SoundSystem(new DefaultLegacyBridgeProvider().create());
+        Path wav = tempDir.resolve("counts.wav");
+        Files.write(wav, wavBytes());
+        try {
+            system.initialize();
+            // Looping, so that neither source ends on its own before the assertion.
+            system.newSource(false, "first", wav.toUri().toURL(), "counts.wav", true,
+                    0.0F, 0.0F, 0.0F, SoundSystemConfig.ATTENUATION_NONE, 0.03F);
+            system.play("first");
+            system.newSource(false, "second", wav.toUri().toURL(), "counts.wav", true,
+                    0.0F, 0.0F, 0.0F, SoundSystemConfig.ATTENUATION_NONE, 0.03F);
+            system.play("second");
+
+            assertFalse(system.playing("first"), "only one normal channel is configured");
+            assertTrue(system.playing("second"));
+        } finally {
+            system.cleanup();
+            SoundSystemConfig.setNumberNormalChannels(previous);
+        }
+    }
+
+    @Test
     void decodedStreamsBlockInsteadOfDroppingSamples() throws Exception {
         var backend = new DummyAudioBackend();
         var engine = AudioTestFixtures.newEngine(backend);
@@ -282,6 +471,41 @@ class LegacyApiCompatibilityTest {
         }
     }
 
+    private static byte[] oggBytes() throws Exception {
+        try (var input = LegacyApiCompatibilityTest.class.getResourceAsStream("/audio/test-tone.ogg.b64")) {
+            if (input == null) {
+                throw new IllegalStateException("Missing test-tone.ogg.b64");
+            }
+            String encoded = new String(input.readAllBytes(), java.nio.charset.StandardCharsets.US_ASCII)
+                    .replaceAll("\\s", "");
+            return java.util.Base64.getDecoder().decode(encoded);
+        }
+    }
+
+    private static long decodedLength(byte[] ogg) throws Exception {
+        try (var stream = new top.outlands.harmonia.codec.ogg.StbVorbisDecoder()
+                .decode(new java.io.ByteArrayInputStream(ogg))) {
+            return readAll(stream).length;
+        }
+    }
+
+    private static byte[] readAll(top.outlands.harmonia.spi.codec.DecodedStream stream) {
+        var output = new java.io.ByteArrayOutputStream();
+        byte[] chunk = new byte[4_096];
+        int read;
+        while ((read = stream.read(chunk, 0, chunk.length)) != -1) {
+            output.write(chunk, 0, read);
+        }
+        return output.toByteArray();
+    }
+
+    private static long queuedBytes(DummyAudioBackend backend) {
+        return backend.operations().stream()
+                .filter(op -> op.startsWith("queueStream:"))
+                .mapToLong(op -> Long.parseLong(op.substring(op.lastIndexOf(':') + 1)))
+                .sum();
+    }
+
     private static byte[] wavBytes() {
         int frames = 128;
         int dataSize = frames * 2;
@@ -309,6 +533,124 @@ class LegacyApiCompatibilityTest {
 
     private static void waitForSync() throws InterruptedException {
         Thread.sleep(150L);
+    }
+
+    private static void assertNoThread(String name) throws InterruptedException {
+        for (int i = 0; i < 200; i++) {
+            boolean alive = Thread.getAllStackTraces().keySet().stream()
+                    .anyMatch(thread -> thread.isAlive() && name.equals(thread.getName()));
+            if (!alive) {
+                return;
+            }
+            Thread.sleep(10L);
+        }
+        fail("Thread still running: " + name);
+    }
+
+    /** A backend whose device cannot be opened, the way a missing or busy sound device fails at startup. */
+    private static final class FailingOpenDeviceBackend implements top.outlands.harmonia.spi.backend.AudioBackend {
+        private final top.outlands.harmonia.spi.backend.AudioBackend delegate;
+
+        private FailingOpenDeviceBackend(top.outlands.harmonia.spi.backend.AudioBackend delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public String name() {
+            return delegate.name();
+        }
+
+        @Override
+        public top.outlands.harmonia.spi.backend.BackendDevice openDevice() throws Exception {
+            throw new top.outlands.harmonia.api.AudioException("alcOpenDevice failed");
+        }
+
+        @Override
+        public top.outlands.harmonia.spi.backend.BackendContext createContext(
+                top.outlands.harmonia.spi.backend.BackendDevice device,
+                top.outlands.harmonia.api.lifecycle.ContextGeneration generation
+        ) throws Exception {
+            return delegate.createContext(device, generation);
+        }
+
+        @Override
+        public top.outlands.harmonia.spi.backend.BackendBuffer createBuffer(
+                top.outlands.harmonia.spi.backend.BackendContext context,
+                top.outlands.harmonia.api.audio.AudioBuffer buffer
+        ) throws Exception {
+            return delegate.createBuffer(context, buffer);
+        }
+
+        @Override
+        public top.outlands.harmonia.spi.backend.BackendChannel createChannel(
+                top.outlands.harmonia.spi.backend.BackendContext context,
+                top.outlands.harmonia.spi.backend.BackendBuffer buffer,
+                top.outlands.harmonia.api.playback.PlaybackRequest request
+        ) throws Exception {
+            return delegate.createChannel(context, buffer, request);
+        }
+
+        @Override
+        public top.outlands.harmonia.spi.backend.BackendStreamingChannel createStreamingChannel(
+                top.outlands.harmonia.spi.backend.BackendContext context,
+                top.outlands.harmonia.api.format.PcmFormat format,
+                top.outlands.harmonia.api.playback.PlaybackRequest request
+        ) throws Exception {
+            return delegate.createStreamingChannel(context, format, request);
+        }
+    }
+
+    public static class CountingCodec implements ICodec {
+        private static final int BUFFERS = 4;
+        private final AudioFormat format = new AudioFormat(44_100, 16, 1, true, false);
+        private int produced;
+
+        @Override
+        public void reverseByteOrder(boolean reverse) {
+        }
+
+        @Override
+        public boolean initialize(URL url) {
+            produced = 0;
+            return true;
+        }
+
+        @Override
+        public boolean initialized() {
+            return true;
+        }
+
+        @Override
+        public SoundBuffer read() {
+            if (produced >= BUFFERS) {
+                return null;
+            }
+            byte[] data = new byte[256];
+            for (int i = 0; i < data.length; i++) {
+                data[i] = (byte) (produced * 31 + i);
+            }
+            produced++;
+            return new SoundBuffer(data, format);
+        }
+
+        @Override
+        public SoundBuffer readAll() {
+            return read();
+        }
+
+        @Override
+        public boolean endOfStream() {
+            return produced >= BUFFERS;
+        }
+
+        @Override
+        public void cleanup() {
+        }
+
+        @Override
+        public AudioFormat getAudioFormat() {
+            return format;
+        }
     }
 
     public static class SilenceCodec implements ICodec {

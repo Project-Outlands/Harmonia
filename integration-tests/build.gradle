@@ -23,9 +23,12 @@ def legacyBaselineJars = fileTree(rootProject.file('gradle/baseline/lib')) {
     include '*.jar'
 }
 
+def legacyBaselineAvailable = { !legacyBaselineJars.isEmpty() }
+
 tasks.register('compileLegacyBinaryCompat', JavaCompile) {
     group = 'verification'
     description = 'Compiles the binary compatibility smoke test against the original Paulscode jars.'
+    onlyIf { legacyBaselineAvailable() }
     source = sourceSets.legacyBinaryCompat.java
     classpath = legacyBaselineJars
     destinationDirectory = layout.buildDirectory.dir('legacyBinaryCompat/classes')
@@ -37,9 +40,19 @@ tasks.register('runLegacyBinaryCompatSmoke', JavaExec) {
     group = 'verification'
     description = 'Runs a class compiled against Paulscode on the Harmonia compatibility runtime.'
     dependsOn tasks.named('compileLegacyBinaryCompat')
+    onlyIf {
+        if (!legacyBaselineAvailable()) {
+            logger.lifecycle('Skipping the Paulscode binary compatibility smoke test: no jars in gradle/baseline/lib.')
+        }
+        legacyBaselineAvailable()
+    }
     mainClass = 'paulscode.sound.LegacyBinaryCompatSmoke'
     classpath = files(layout.buildDirectory.dir('legacyBinaryCompat/classes')) + sourceSets.main.runtimeClasspath
     environment 'ALSOFT_DRIVERS', 'null'
+}
+
+tasks.named('check') {
+    dependsOn tasks.named('runLegacyBinaryCompatSmoke')
 }
 
 tasks.withType(Test).configureEach {

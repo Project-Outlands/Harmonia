@@ -16,13 +16,19 @@ import top.outlands.harmonia.legacy.LegacySourceBinding;
 import javax.sound.sampled.AudioFormat;
 import java.net.URL;
 import java.util.LinkedList;
+import java.util.List;
 import java.util.Random;
 import java.util.ServiceLoader;
 
 public class SoundSystem {
     protected SoundSystemLogger logger;
     protected Library soundLibrary;
-    protected LinkedList<CommandObject> commandQueue;
+    /**
+     * Declared as {@link List} because that is the field descriptor the original Paulscode class has: bytecode
+     * compiled against the original jars reads it with {@code Ljava/util/List;} and would fail to link against a
+     * narrower type here.
+     */
+    protected List<CommandObject> commandQueue;
     protected CommandThread commandThread;
     public Random randomNumberGenerator;
     protected String className;
@@ -31,6 +37,7 @@ public class SoundSystem {
     private static SoundSystemException lastException;
     private volatile LegacyAudioBridge bridge;
     private volatile boolean compatibilityTickerRunning;
+    private volatile boolean cleanedUp;
     private Thread compatibilityTicker;
 
     public SoundSystem() {
@@ -63,9 +70,20 @@ public class SoundSystem {
         randomNumberGenerator = new Random();
         className = getClass().getName();
         lastInstance = this;
-        startCompatibilityTicker();
-        if (autoInitialize) {
-            initialize();
+        try {
+            startCompatibilityTicker();
+            if (autoInitialize) {
+                initialize();
+            }
+        } catch (RuntimeException | Error e) {
+            // Nobody can call cleanup() on an instance whose constructor threw, so the ticker thread and the engine
+            // behind the bridge would keep running with no way to reach them.
+            try {
+                cleanup();
+            } catch (RuntimeException | Error suppressed) {
+                e.addSuppressed(suppressed);
+            }
+            throw e;
         }
     }
 
@@ -77,9 +95,18 @@ public class SoundSystem {
                 logger.errorMessage(className, e.getMessage(), 0);
             }
         }
+        // Only fill gaps. SoundSetupEvent lets mods register their own codec for an extension before the SoundSystem
+        // is constructed, and overwriting it here would silently send their sounds through ours.
+        linkDefaultCodec("wav", paulscode.sound.codecs.CodecWav.class);
+        linkDefaultCodec("ogg", paulscode.sound.codecs.CodecJOrbis.class);
+    }
+
+    private void linkDefaultCodec(String extension, Class<?> codecClass) {
+        if (SoundSystemConfig.getCodecClass(extension) != null) {
+            return;
+        }
         try {
-            SoundSystemConfig.setCodec("wav", paulscode.sound.codecs.CodecWav.class);
-            SoundSystemConfig.setCodec("ogg", paulscode.sound.codecs.CodecJOrbis.class);
+            SoundSystemConfig.setCodec(extension, codecClass);
         } catch (SoundSystemException e) {
             logger.errorMessage(className, e.getMessage(), 0);
         }
@@ -111,23 +138,39 @@ public class SoundSystem {
         }
     }
 
+    /**
+     * The engine behind this instance, or null once it has been cleaned up or when no bridge was available. A
+     * closed engine must not be handed out: callers would keep driving a thread that is gone.
+     */
     public AudioEngine getAudioEngine() {
-        return requireBridge().engine();
+        return cleanedUp || bridge == null ? null : bridge.engine();
     }
 
     public void cleanup() {
         synchronized (SoundSystemConfig.THREAD_SYNC) {
+            if (cleanedUp) {
+                return;
+            }
+            cleanedUp = true;
             compatibilityTickerRunning = false;
             if (compatibilityTicker != null) {
                 compatibilityTicker.interrupt();
             }
             if (bridge != null) {
+                // A globally installed bridge that points at the engine being closed must not survive it, or the
+                // next SoundSystem would be built on a dead engine.
+                if (LegacyBridges.getInstalled() == bridge) {
+                    LegacyBridges.clear();
+                }
                 bridge.close();
             }
             if (soundLibrary != null) {
                 soundLibrary.cleanup();
             }
             interruptCommandThread();
+            if (lastInstance == this) {
+                lastInstance = null;
+            }
         }
     }
 
@@ -419,7 +462,7 @@ public class SoundSystem {
     public void play(String sourcename) {
         synchronized (SoundSystemConfig.THREAD_SYNC) {
             Source source = soundLibrary.getSource(sourcename);
-            if (source == null) {
+            if (source == null || source.removed) {
                 return;
             }
             if (source.playbackHandle() == null) {
@@ -444,6 +487,9 @@ public class SoundSystem {
             Source source = soundLibrary.getSource(sourcename);
             if (source != null && source.playbackHandle() != null) {
                 requireBridge().stop(source.playbackHandle());
+                // The engine has dropped that source, so its handle is dead. Forgetting it here is what lets a
+                // later play() start the source again instead of resuming something that no longer exists.
+                source.detach();
                 source.toPlay = false;
             }
         }
@@ -565,6 +611,18 @@ public class SoundSystem {
                 if (command.stringArgs != null) removeSource(command.stringArgs[0]);
             }
             case CommandObject.SET_MASTER_VOLUME -> setMasterVolume(command.floatArgs[0]);
+            case CommandObject.SET_LISTENER_ORIENTATION -> {
+                if (command.floatArgs != null && command.floatArgs.length >= 6) {
+                    setListenerOrientation(
+                            command.floatArgs[0],
+                            command.floatArgs[1],
+                            command.floatArgs[2],
+                            command.floatArgs[3],
+                            command.floatArgs[4],
+                            command.floatArgs[5]
+                    );
+                }
+            }
             default -> {
                 return false;
             }
@@ -573,7 +631,15 @@ public class SoundSystem {
     }
 
     public void removeTemporarySources() {
-        soundLibrary.removeTemporarySources();
+        // Through SoundSystem.removeSource rather than the library's own sweep: the engine source behind a temporary
+        // source has to be stopped as well, and only this class knows the bridge.
+        synchronized (SoundSystemConfig.THREAD_SYNC) {
+            for (Source source : new LinkedList<>(soundLibrary.getSources().values())) {
+                if (source.temporary) {
+                    removeSource(source.sourcename);
+                }
+            }
+        }
     }
 
     public boolean playing(String sourcename) {

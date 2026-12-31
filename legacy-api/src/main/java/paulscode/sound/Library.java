@@ -3,13 +3,19 @@ package paulscode.sound;
 import javax.sound.sampled.AudioFormat;
 import java.util.HashMap;
 import java.util.LinkedList;
+import java.util.List;
 
 public class Library {
     protected ListenerData listener;
     protected HashMap<String, SoundBuffer> bufferMap;
     protected HashMap<String, Source> sourceMap;
-    protected LinkedList<Channel> streamingChannels;
-    protected LinkedList<Channel> normalChannels;
+    /**
+     * Declared as {@link List} because that is the field descriptor the original Paulscode class has: bytecode
+     * compiled against the original jars reads them with {@code Ljava/util/List;} and would fail to link against a
+     * narrower type here.
+     */
+    protected List<Channel> streamingChannels;
+    protected List<Channel> normalChannels;
     protected StreamThread streamThread;
     protected boolean reverseByteOrder;
     private MidiChannel midiChannel;
@@ -255,6 +261,9 @@ public class Library {
         synchronized (SoundSystemConfig.THREAD_SYNC) {
             Source source = sourceMap.remove(sourcename);
             if (source != null) {
+                // Mark it before cleanup: the compatibility ticker may still hold the source and has to see that
+                // whatever it was driving must stop.
+                source.removed = true;
                 source.cleanup();
             }
         }

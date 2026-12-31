@@ -30,6 +30,7 @@ import top.outlands.harmonia.spi.backend.*;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -82,7 +83,7 @@ public final class DefaultAudioEngine implements AudioEngine {
         this.bufferCache = new BufferCache(config.maxCachedBuffers(), config.maxCachedBytes());
         this.streamSessionManager = new StreamSessionManager(
                 eventPublisher::publish,
-                this::handleStreamEnded
+                (handle, reason) -> handleStreamEnded(handle, reason, true)
         );
         this.executor = new AudioThreadExecutor(
                 config.commandQueueCapacity(),
@@ -139,7 +140,10 @@ public final class DefaultAudioEngine implements AudioEngine {
                 request.velocity(),
                 request.attenuation(),
                 request.rolloff(),
-                request.looping()
+                request.looping(),
+                request.streaming(),
+                request.priority(),
+                request.relativeToListener()
         );
         sourceRegistry.register(source);
         try {
@@ -422,6 +426,10 @@ public final class DefaultAudioEngine implements AudioEngine {
     private void handlePlay(AudioCommand.PlayCommand command) {
         var handle = command.handle();
         var source = requireSource(handle);
+        if (!admit(command.request())) {
+            refuse(handle, source, command.request());
+            return;
+        }
         BackendBuffer buffer = null;
         BackendChannel channel = null;
         StreamSession session = null;
@@ -501,6 +509,105 @@ public final class DefaultAudioEngine implements AudioEngine {
         }
     }
 
+    /**
+     * Decides whether a new source gets a voice, and makes room for it when a pool is full.
+     *
+     * <p>Static and streaming sources sit in separate pools, as in Paulscode and in current vanilla. Streaming
+     * sources take precedence: a stream may use a static slot that nothing is using, a static source never takes a
+     * streaming slot, and an audible stream is never replaced - background music, a record and a mod's music keep
+     * playing, and a new stream is refused instead (which is also what current vanilla does when its pool is full).
+     * A static source that is inaudible (out of earshot, volume zero) does make room for another stream. Inside the
+     * static pool the quietest source goes first, then the oldest.
+     *
+     * @return false when the source must not be started
+     */
+    private boolean admit(PlaybackRequest request) {
+        var statics = activeSources(false);
+        var streams = activeSources(true);
+        if (request.streaming()) {
+            if (streams.size() < config.maxStreamingChannels()) {
+                return true;
+            }
+            if (statics.size() + streams.size() < config.maxStaticChannels() + config.maxStreamingChannels()) {
+                return true;
+            }
+            var victim = leastImportant(streams, true);
+            if (victim == null) {
+                return false;
+            }
+            evict(victim);
+            return true;
+        }
+        if (statics.size() < config.maxStaticChannels()) {
+            return true;
+        }
+        var victim = leastImportant(statics, false);
+        if (victim == null) {
+            return false;
+        }
+        evict(victim);
+        return true;
+    }
+
+    private List<ManagedAudioSource> activeSources(boolean streaming) {
+        return sourceRegistry.values().stream()
+                .filter(candidate -> candidate.streaming() == streaming && candidate.channel() != null)
+                .toList();
+    }
+
+    private ManagedAudioSource leastImportant(List<ManagedAudioSource> pool, boolean streaming) {
+        ManagedAudioSource victim = null;
+        float victimAudibility = Float.MAX_VALUE;
+        for (var candidate : pool) {
+            if (candidate.priority() > 0.0F) {
+                continue;
+            }
+            float audibility = audibility(candidate);
+            if (streaming && audibility > 0.0F) {
+                continue;
+            }
+            if (victim == null
+                    || audibility < victimAudibility
+                    || (audibility == victimAudibility
+                        && candidate.handle().sourceId().value() < victim.handle().sourceId().value())) {
+                victim = candidate;
+                victimAudibility = audibility;
+            }
+        }
+        return victim;
+    }
+
+    /** How loud a source is at the listener right now, 0 meaning it cannot be heard at all. */
+    private float audibility(ManagedAudioSource source) {
+        float distance = source.relativeToListener()
+                ? 0.0F
+                : DistanceAttenuation.distance(new AudioPosition(listenerX, listenerY, listenerZ), source.position());
+        return source.volume() * masterVolume
+                * DistanceAttenuation.gain(source.attenuation(), source.rolloff(), distance);
+    }
+
+    private void evict(ManagedAudioSource victim) {
+        statistics.channelLimitEvicted();
+        handleStop(new AudioCommand.StopCommand(victim.handle(), StopReason.CHANNEL_LIMIT));
+    }
+
+    private void refuse(PlaybackHandle handle, ManagedAudioSource source, PlaybackRequest request) {
+        statistics.channelLimitRefused();
+        // The caller handed the stream over when it asked for playback, so nobody else can close it.
+        closeQuietly(request.stream());
+        sourceRegistry.remove(handle.sourceId());
+        source.channel(null);
+        source.state(PlaybackState.STOPPED);
+        channelRegistry.remove(handle.channelId());
+        eventPublisher.publish(new AudioEngineEvent.PlaybackStoppedEvent(handle, StopReason.CHANNEL_LIMIT));
+        LOGGER.log(
+                System.Logger.Level.DEBUG,
+                "Refused {0}: the {1} channel pool is full",
+                handle,
+                request.streaming() ? "streaming" : "static"
+        );
+    }
+
     private void handleStop(AudioCommand.StopCommand command) {
         var source = sourceRegistry.get(command.handle().sourceId());
         if (source == null) {
@@ -526,6 +633,13 @@ public final class DefaultAudioEngine implements AudioEngine {
 
     private void handlePause(AudioCommand.PauseCommand command) {
         var source = requireSource(command.handle());
+        // A streaming session has to know about the pause, otherwise its next pump would start the channel again.
+        var session = streamSessionManager.get(command.handle());
+        if (session != null) {
+            session.pause();
+            source.state(PlaybackState.PAUSED);
+            return;
+        }
         var channel = source.channel();
         if (channel != null) {
             channel.pause();
@@ -535,6 +649,12 @@ public final class DefaultAudioEngine implements AudioEngine {
 
     private void handleResume(AudioCommand.ResumeCommand command) {
         var source = requireSource(command.handle());
+        var session = streamSessionManager.get(command.handle());
+        if (session != null) {
+            session.resume();
+            source.state(PlaybackState.PLAYING);
+            return;
+        }
         var channel = source.channel();
         if (channel != null) {
             channel.play();
@@ -591,11 +711,21 @@ public final class DefaultAudioEngine implements AudioEngine {
     }
 
     private void handleStreamEnded(PlaybackHandle handle, StopReason reason) {
+        handleStreamEnded(handle, reason, false);
+    }
+
+    /**
+     * @param channelAlreadyClosed a streaming session owns its channel and closed it when it was removed, so it
+     *                             must not be closed a second time here
+     */
+    private void handleStreamEnded(PlaybackHandle handle, StopReason reason, boolean channelAlreadyClosed) {
         var source = sourceRegistry.remove(handle.sourceId());
         if (source == null) {
             return;
         }
-        closeQuietly(source.channel());
+        if (!channelAlreadyClosed) {
+            closeQuietly(source.channel());
+        }
         source.channel(null);
         closeQuietly(source.buffer());
         source.buffer(null);

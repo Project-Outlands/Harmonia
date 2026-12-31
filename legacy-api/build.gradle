@@ -168,3 +168,143 @@ tasks.register('checkLegacyAbi', JapicmpTask) {
     htmlOutputFile = layout.buildDirectory.file('reports/japicmp/legacy-abi-check.html').get().asFile
     txtOutputFile = layout.buildDirectory.file('reports/japicmp/legacy-abi-check.txt').get().asFile
 }
+
+/**
+ * Parses `javap -protected -constants -s` output into class name -> [superName, members], where a member is
+ * 'M <name><descriptor>' for methods and constructors and 'F <name> <descriptor>' for fields.
+ */
+def parsePaulscodeApi = { String text ->
+    def classes = [:]
+    def current = null
+    def pending = null
+    text.eachLine { raw ->
+        if (raw.startsWith('Compiled from ')) {
+            current = null
+            pending = null
+            return
+        }
+        if (!raw.trim() || raw.startsWith('#')) {
+            return
+        }
+        if (!raw.startsWith(' ')) {
+            def matcher = (raw =~ /(?:class|interface|enum)\s+([\w.$]+)(?:\s+extends\s+([\w.$]+))?/)
+            // Only public and protected classes can be named by bytecode outside their own package; package-private
+            // helpers (MidiChannel$FadeThread, SoundSystemConfig$Codec, anonymous classes) are not part of the ABI.
+            def externallyVisible = raw.startsWith('public') || raw.startsWith('protected')
+            if (matcher.find() && externallyVisible) {
+                current = matcher.group(1)
+                classes.putIfAbsent(current, [superName: matcher.group(2), members: new LinkedHashSet<String>()])
+            } else {
+                current = null
+            }
+            pending = null
+            return
+        }
+        def line = raw.trim()
+        if (line.startsWith('descriptor: ')) {
+            def descriptor = line.substring('descriptor: '.length()).trim()
+            if (current != null && pending != null) {
+                if (pending.startsWith('M ')) {
+                    classes[current].members.add('M ' + pending.substring(2) + descriptor)
+                } else {
+                    classes[current].members.add('F ' + pending.substring(2) + ' ' + descriptor)
+                }
+            }
+            pending = null
+            return
+        }
+        if (raw.startsWith('  ') && !raw.startsWith('   ')) {
+            if (line.contains('(')) {
+                def matcher = (line =~ /([\w.$<>]+)\s*\(/)
+                pending = matcher.find() ? 'M ' + matcher.group(1) : null
+            } else if (line.endsWith(';')) {
+                def matcher = (line =~ /([\w$]+)\s*(?:=.*)?;$/)
+                pending = matcher.find() ? 'F ' + matcher.group(1) : null
+            } else {
+                pending = null
+            }
+        }
+    }
+    return classes
+}
+
+tasks.register('checkLegacyDescriptors') {
+    group = 'verification'
+    description = 'Fails when a public/protected member of the Paulscode baseline is missing from legacy-api.'
+
+    dependsOn tasks.named('jar')
+    inputs.file(paulscodeApiFile)
+    inputs.file(paulscodeClassListFile)
+    inputs.files(tasks.named('jar'))
+
+    doLast {
+        def baseline = parsePaulscodeApi(paulscodeApiFile.asFile.getText('UTF-8'))
+        def jarFile = tasks.named('jar').get().archiveFile.get().asFile
+        def jarClasses = new LinkedHashSet<String>()
+        new java.util.jar.JarFile(jarFile).withCloseable { handle ->
+            handle.entries().each { entry ->
+                if (entry.name.endsWith('.class')) {
+                    jarClasses.add(entry.name.substring(0, entry.name.length() - '.class'.length()).replace('/', '.'))
+                }
+            }
+        }
+
+        def launcher = javaToolchains.launcherFor {
+            languageVersion = JavaLanguageVersion.of(25)
+        }.get()
+        def javapExecutable = new File(launcher.metadata.installationPath.asFile, 'bin/javap')
+        if (!javapExecutable.isFile()) {
+            throw new GradleException("javap not found at ${javapExecutable}")
+        }
+
+        def classpath = ([jarFile] + configurations.runtimeClasspath.files)
+                .collect { it.absolutePath }
+                .join(File.pathSeparator)
+        def process = new ProcessBuilder(
+            [javapExecutable.absolutePath, '-protected', '-constants', '-s', '-classpath', classpath] + jarClasses.toList()
+        ).redirectErrorStream(true).start()
+        def output = process.inputStream.getText('UTF-8')
+        if (process.waitFor() != 0) {
+            throw new GradleException("javap failed:\n${output}")
+        }
+
+        // A member a class no longer declares still links when a superclass declares it, so the lookup walks up.
+        def current = parsePaulscodeApi(output)
+        def hasMember
+        hasMember = { String className, String member, Set<String> visited ->
+            def info = current[className]
+            if (info == null || !visited.add(className)) {
+                return false
+            }
+            if (info.members.contains(member)) {
+                return true
+            }
+            return info.superName != null && hasMember(info.superName, member, visited)
+        }
+
+        def problems = []
+        baseline.each { className, info ->
+            if (!current.containsKey(className)) {
+                if (!info.members.isEmpty()) {
+                    problems << "missing class ${className}"
+                }
+                return
+            }
+            info.members.each { member ->
+                if (!hasMember(className, member, new LinkedHashSet<String>())) {
+                    problems << "${className}: missing ${member}"
+                }
+            }
+        }
+        if (!problems.isEmpty()) {
+            throw new GradleException(
+                "legacy-api is binary-incompatible with the Paulscode baseline:\n  " + problems.join('\n  ')
+            )
+        }
+        logger.lifecycle("Paulscode baseline verified: ${baseline.size()} classes, no public/protected member missing")
+    }
+}
+
+tasks.named('check') {
+    dependsOn tasks.named('checkLegacyDescriptors')
+}
